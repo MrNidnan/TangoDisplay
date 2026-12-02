@@ -24,6 +24,66 @@ private extension Array {
 // reaches MusicAppDropView via its ancestor relationship. Non-Music.app drags
 // return [] from draggingEntered and fall through to SwiftUI's own handlers.
 
+// MARK: - foobar2000 clipboard locations
+//
+// foobar2000 (macOS) copies tracks without public.file-url: only its own
+// mac-volume://<volume-UUID>/<volume-relative path> location, in
+// com.foobar2000.location (plist array: [location, subsong index]) and/or
+// public.url. (Its drags carry the same data but never leave foobar2000, so
+// drag-and-drop from it cannot work; ⌘C/⌘V is the supported path.)
+
+private enum FoobarLocation {
+    private static let prefix       = "mac-volume://"
+    private static let locationType = NSPasteboard.PasteboardType("com.foobar2000.location")
+
+    static func fileURLs(_ pb: NSPasteboard) -> [URL] {
+        (pb.pasteboardItems ?? []).compactMap { item -> String? in
+            if let data = item.data(forType: locationType),
+               let plist = try? PropertyListSerialization.propertyList(from: data, format: nil),
+               let s = (plist as? [Any])?.first as? String ?? plist as? String,
+               s.hasPrefix(prefix) {
+                return s
+            }
+            if let s = item.string(forType: .URL), s.hasPrefix(prefix) { return s }
+            return nil
+        }
+        .compactMap(resolve)
+    }
+
+    /// Resolves `mac-volume://<UUID>/<relative path>` to an on-disk file URL.
+    /// The path may arrive raw (spaces, accents) or percent-encoded. foobar2000's
+    /// UUID does not always match what macOS reports (seen on FSKit exFAT drives),
+    /// so a UUID match is tried first, then any mounted volume holding the path.
+    private static func resolve(_ string: String) -> URL? {
+        let rest = string.dropFirst(prefix.count)
+        guard let slash = rest.firstIndex(of: "/") else { return nil }
+        let uuid = String(rest[..<slash]).uppercased()
+        let rawPath = String(rest[rest.index(after: slash)...])
+        guard !rawPath.isEmpty else { return nil }
+        // Raw first: a literal '%' in a file name must not be decoded away.
+        var relPaths = [rawPath]
+        if let decoded = rawPath.removingPercentEncoding, decoded != rawPath { relPaths.append(decoded) }
+
+        var volumes: [URL] = [URL(fileURLWithPath: "/")]
+        if let mounted = try? FileManager.default.contentsOfDirectory(
+            at: URL(fileURLWithPath: "/Volumes"), includingPropertiesForKeys: nil) {
+            volumes.append(contentsOf: mounted)
+        }
+        let byUUID = volumes.filter {
+            (try? $0.resourceValues(forKeys: [.volumeUUIDStringKey]))?.volumeUUIDString?.uppercased() == uuid
+        }
+        for volume in byUUID + volumes {
+            for relPath in relPaths {
+                let candidate = volume.appendingPathComponent(relPath)
+                if FileManager.default.fileExists(atPath: candidate.path) { return candidate }
+            }
+        }
+        os_log("mac-volume unresolved uuid=%{public}@ path=%{public}@", log: dropLog, type: .error,
+               uuid, rawPath)
+        return nil
+    }
+}
+
 private class MusicAppDropView: NSView {
     var onDrop: ([URL], MusicDragIDs) -> Void = { _, _ in }
     var onTargeted: (Bool) -> Void = { _ in }
@@ -1663,7 +1723,17 @@ struct SetlistView: View {
         }
         if !perItemURLs.isEmpty {
             handleIncomingURLs(perItemURLs, anchorID: nil)
+            return
         }
+
+        // Current foobar2000 builds copy only their mac-volume:// location.
+        let macVolumeURLs = FoobarLocation.fileURLs(.general)
+        if !macVolumeURLs.isEmpty {
+            handleIncomingURLs(macVolumeURLs, anchorID: nil)
+            return
+        }
+        os_log("paste resolved zero urls; types=%{public}@", log: dropLog, type: .error,
+               String(describing: NSPasteboard.general.types ?? []))
     }
 
     private func loadURLs(from providers: [NSItemProvider]) async -> [URL] {
