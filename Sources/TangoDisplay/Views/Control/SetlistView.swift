@@ -1314,8 +1314,8 @@ struct SetlistView: View {
             onToggleTanda: { allTandas in toggleTanda(tandaHeader?.summary.firstID, all: allTandas) }
         )
         .tag(entry.id)
-        // A folded tanda's row stands for the whole tanda — don't let it move one track.
-        .moveDisabled(entry.state == .playing || tandaHeader?.isCollapsed == true)
+        // A tanda's header row (chevron) drags the whole tanda — see onMove.
+        .moveDisabled(entry.state == .playing)
         .contextMenu {
             let targets: Set<UUID> = selectedIDs.contains(entry.id)
                 ? selectedIDs : [entry.id]
@@ -1386,7 +1386,18 @@ struct SetlistView: View {
                 // The ForEach iterates `entries` (filtered when Hide Played is on),
                 // so SwiftUI's offsets are into the filtered array. Map back to
                 // master-array offsets via stable UUIDs before mutating.
-                let sourceIDs = source.compactMap { entries[safe: $0]?.id }
+                let draggedIDs = source.compactMap { entries[safe: $0]?.id }
+                // Dragging a tanda's header row (the chevron row, folded or not) moves
+                // the whole tanda. The playing tanda is left out so it never splits;
+                // its header row moves alone as before. Cortinas aren't tanda members,
+                // and played tracks are filtered out by move(), so both stay put.
+                let headerFirstIDs = Set(draggedIDs.compactMap { id -> UUID? in
+                    guard let first = headers[id]?.summary.firstID, first != currentFirstID else { return nil }
+                    return first
+                })
+                let sourceIDs = TandaGrouping.expandingTandas(
+                    draggedIDs, headerFirstIDs: headerFirstIDs,
+                    tandas: tandas, order: setlist.entries.map(\.id))
                 let masterSource = IndexSet(sourceIDs.compactMap { id in
                     setlist.entries.firstIndex(where: { $0.id == id })
                 })
@@ -1400,7 +1411,8 @@ struct SetlistView: View {
                 if let before = setlist.move(from: masterSource, to: masterDest) {
                     registerReorderUndo(before)
                     let n = sourceIDs.count
-                    showUndoToast(n == 1 ? "Moved track" : "Moved \(n) tracks")
+                    showUndoToast(headerFirstIDs.count == 1 && draggedIDs.count == 1 ? "Moved tanda"
+                                  : n == 1 ? "Moved track" : "Moved \(n) tracks")
                 }
             }
             .onDelete { offsets in

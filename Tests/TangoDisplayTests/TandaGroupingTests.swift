@@ -31,6 +31,30 @@ func runTandaGroupingTests() {
         }
     }
 
+    suite("TandaGrouping — header drag expansion") {
+        let items = [item("D'Arienzo", "Tango"), item("D'Arienzo", "Tango"), item("D'Arienzo", "Tango"),
+                     item("X", "Cortina", cortina: true),
+                     item("Di Sarli", "Vals"), item("Di Sarli", "Vals"),
+                     item("X", "Cortina", cortina: true)]
+        let order = items.map(\.id)
+        let g = TandaGrouping.group(items)
+        test("header pulls whole tanda, not the cortina") {
+            let r = TandaGrouping.expandingTandas([order[4]], headerFirstIDs: [order[4]],
+                                                  tandas: g, order: order)
+            try expectEqual(r, [order[4], order[5]])
+        }
+        test("no header ids leaves the drag alone") {
+            let r = TandaGrouping.expandingTandas([order[1]], headerFirstIDs: [],
+                                                  tandas: g, order: order)
+            try expectEqual(r, [order[1]])
+        }
+        test("header plus a loose selection keeps both, in setlist order") {
+            let r = TandaGrouping.expandingTandas([order[4], order[3]], headerFirstIDs: [order[0]],
+                                                  tandas: g, order: order)
+            try expectEqual(r, [order[0], order[1], order[2], order[3], order[4]])
+        }
+    }
+
     suite("TandaGrouping — mixed detection") {
         test("same orchestra with different singers is not mixed") {
             let items = [item("Juan D'Arienzo / Héctor Mauré", "Tango"),

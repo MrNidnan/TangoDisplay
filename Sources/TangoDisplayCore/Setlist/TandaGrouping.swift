@@ -60,6 +60,25 @@ public enum TandaGrouping {
         return result
     }
 
+    /// Expands a drag source so a tanda header row carries its whole tanda.
+    /// - Parameters:
+    ///   - ids: dragged row ids.
+    ///   - headerFirstIDs: tanda (`summary.firstID`) of each dragged header row that
+    ///     should pull its tanda along — callers leave out the playing tanda.
+    ///   - tandas: result of `group(_:)` over `order`.
+    ///   - order: full setlist order.
+    /// - Returns: dragged ids plus every member of those tandas, in setlist order.
+    ///   Cortinas are never members, so they stay put.
+    public static func expandingTandas(_ ids: [UUID], headerFirstIDs: Set<UUID>,
+                                       tandas: [UUID: TandaRowInfo], order: [UUID]) -> [UUID] {
+        guard !headerFirstIDs.isEmpty else { return ids }
+        let dragged = Set(ids)
+        return order.filter { id in
+            dragged.contains(id)
+                || tandas[id].map { headerFirstIDs.contains($0.summary.firstID) } == true
+        }
+    }
+
     // MARK: - Summary
 
     static func summarize(_ run: [Item], firstID: UUID) -> TandaSummary {
