@@ -1275,8 +1275,9 @@ final class LocalPlayerSource: NSObject, ObservableObject, MusicPlayerSource {
             + Double(max(0, playerTime.sampleTime - AVAudioFramePosition(currentPaddingFrames))) / rate
         let end = Double(frames.upperBound) / rate
         let deadline = end - adjustment.trailingTrim
-        // Allow for main-thread and render timing while staying within measured silence.
-        let cutoff = max(end - edges.trailing, deadline - 0.035)
+        // Give the output and audio units time to play the last audible frames before stopping the engine.
+        let safeCutoff = end - edges.trailing + 0.25
+        let cutoff = max(safeCutoff, deadline - 0.035)
         if position >= cutoff {
             guard position < end, position <= deadline + 0.015 else { return }
             advanceToNext(naturalEnd: true, outgoingTrim: end - position)

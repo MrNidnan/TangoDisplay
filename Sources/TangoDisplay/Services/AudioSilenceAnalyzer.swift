@@ -51,8 +51,6 @@ actor AudioSilenceAnalyzer {
                 ? total : AVAudioFramePosition(exactly: (lastSecond * rate).rounded(.down)),
               last > first else { return nil }
 
-        // Roughly −55 dBFS. A window is quiet only if each channel stays below it.
-        let threshold: Float = 0.0017782794
         var scanned: AVAudioFramePosition = 0
         while scanned < last - first {
             guard !Task.isCancelled else { return nil }
@@ -66,14 +64,10 @@ actor AudioSilenceAnalyzer {
             while examined < Int(count) {
                 let width = min(Int(window), Int(count) - examined)
                 let index = edge == .leading ? examined : Int(count) - examined - width
-                for channel in 0..<Int(buffer.format.channelCount) {
-                    if (index..<(index + width)).contains(where: {
-                        let sample = channels[channel][$0]
-                        return !sample.isFinite || abs(sample) > threshold
-                    }) {
-                        // Keep the entire first window that contains sound, including the attack.
-                        return Double(scanned + AVAudioFramePosition(examined)) / rate
-                    }
+                if Self.containsSound(channels, channelCount: Int(buffer.format.channelCount),
+                                      frames: index..<(index + width)) {
+                    // Keep the entire first window that contains sound, including the attack.
+                    return Double(scanned + AVAudioFramePosition(examined)) / rate
                 }
                 examined += width
             }
@@ -85,7 +79,8 @@ actor AudioSilenceAnalyzer {
     // MARK: - Private
 
     private static let overviewRate: Double = 100.0   // samples per second
-    private static let silenceThreshold: UInt8 = 4    // on 0–255 scale (matches Embrace)
+    // The existing 8-bit overview truncates peak * 255 and treats values up to 4 as quiet.
+    private static let firstAudibleOverviewValue: Float = 5
     private static let scanWindow: Double = 10.0       // seconds to scan at each end
 
     private static func analyzeFile(url: URL) -> Result {
@@ -128,62 +123,61 @@ actor AudioSilenceAnalyzer {
 
         // --- Scan start ---
         monoFile.framePosition = 0
-        var startOverview: [UInt8] = []
+        var startOverview: [Bool] = []
         var framesLeft = startScanEnd
         while framesLeft > 0 {
             let toRead = AVAudioFrameCount(min(Int64(framesPerSample), framesLeft))
             buffer.frameLength = 0
             guard (try? monoFile.read(into: buffer, frameCount: toRead)) != nil,
                   buffer.frameLength > 0 else { break }
-            startOverview.append(rmsToUInt8(buffer: buffer))
+            startOverview.append(isQuiet(buffer))
             framesLeft -= Int64(buffer.frameLength)
         }
 
         // --- Scan end (seek to last scanWindow seconds) ---
         monoFile.framePosition = endScanStart
-        var endOverview: [UInt8] = []
+        var endOverview: [Bool] = []
         while monoFile.framePosition < totalFrames {
             buffer.frameLength = 0
             guard (try? monoFile.read(into: buffer, frameCount: framesPerSample)) != nil,
                   buffer.frameLength > 0 else { break }
-            endOverview.append(rmsToUInt8(buffer: buffer))
+            endOverview.append(isQuiet(buffer))
         }
 
         let chunkDuration = Double(framesPerSample) / nativeSampleRate
 
         // Count consecutive silent samples from the very start
         var silenceAtStart: Double = 0
-        for sample in startOverview {
-            if sample <= silenceThreshold { silenceAtStart += chunkDuration }
-            else { break }
+        for quiet in startOverview {
+            guard quiet else { break }
+            silenceAtStart += chunkDuration
         }
 
         // Count consecutive silent samples from the very end
         var silenceAtEnd: Double = 0
-        for sample in endOverview.reversed() {
-            if sample <= silenceThreshold { silenceAtEnd += chunkDuration }
-            else { break }
+        for quiet in endOverview.reversed() {
+            guard quiet else { break }
+            silenceAtEnd += chunkDuration
         }
 
         return Result(silenceAtStart: silenceAtStart, silenceAtEnd: silenceAtEnd)
     }
 
-    // Compute peak absolute amplitude across all frames, scale to 0–255.
-    private static func rmsToUInt8(buffer: AVAudioPCMBuffer) -> UInt8 {
-        guard let channelData = buffer.floatChannelData else { return 0 }
-        let frameCount = Int(buffer.frameLength)
-        guard frameCount > 0 else { return 0 }
+    private static func isQuiet(_ buffer: AVAudioPCMBuffer) -> Bool {
+        guard let channels = buffer.floatChannelData else { return false }
+        return !containsSound(channels, channelCount: Int(buffer.format.channelCount),
+                              frames: 0..<Int(buffer.frameLength))
+    }
 
-        var peak: Float = 0
-        let channelCount = Int(buffer.format.channelCount)
-        for ch in 0..<channelCount {
-            let ptr = channelData[ch]
-            for i in 0..<frameCount {
-                let abs = Swift.abs(ptr[i])
-                if abs > peak { peak = abs }
-            }
+    private static func containsSound(_ channels: UnsafePointer<UnsafeMutablePointer<Float>>,
+                                      channelCount: Int, frames: Range<Int>) -> Bool {
+        for channel in 0..<channelCount {
+            let samples = channels[channel]
+            if frames.contains(where: {
+                let sample = samples[$0]
+                return !sample.isFinite || abs(sample) * 255 >= firstAudibleOverviewValue
+            }) { return true }
         }
-        // Clamp to 0–255; peak of 1.0 → 255
-        return UInt8(min(255, Int(peak * 255)))
+        return false
     }
 }

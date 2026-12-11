@@ -154,7 +154,12 @@ final class AppSettings: ObservableObject {
     }
 
     @Published var autoGapDuration: Double {
-        didSet { UserDefaults.standard.set(autoGapDuration, forKey: kPrefix + "autoGapDuration") }
+        didSet {
+            if autoGapMaximumDuration < autoGapDuration {
+                autoGapMaximumDuration = autoGapDuration
+            }
+            UserDefaults.standard.set(autoGapDuration, forKey: kPrefix + "autoGapDuration")
+        }
     }
 
     @Published var autoGapMaximumEnabled: Bool {
@@ -167,13 +172,7 @@ final class AppSettings: ObservableObject {
 
     var autoGapMaximum: Double? {
         guard autoGapEnabled, autoGapMaximumEnabled else { return nil }
-        return effectiveAutoGapMaximumDuration
-    }
-
-    /// The maximum as the slider shows it: never below the minimum gap.
-    var effectiveAutoGapMaximumDuration: Double {
-        get { max(autoGapDuration, autoGapMaximumDuration) }
-        set { autoGapMaximumDuration = newValue }
+        return autoGapMaximumDuration
     }
 
     @Published var autoGapIgnoreFirstTrack: Bool {
@@ -414,10 +413,16 @@ final class AppSettings: ObservableObject {
         markAsPlayedAfterSeconds = savedSeconds > 0 ? savedSeconds : 10
         autoGapEnabled = ud.object(forKey: kPrefix + "autoGapEnabled").flatMap { $0 as? Bool } ?? false
         let savedMinimum = ud.object(forKey: kPrefix + "autoGapDuration") as? Double ?? 4.0
-        autoGapDuration = savedMinimum.isFinite ? min(5, max(0.5, savedMinimum)) : 4.0
+        let minimum = savedMinimum.isFinite ? min(5, max(0.5, savedMinimum)) : 4.0
+        autoGapDuration = minimum
         autoGapMaximumEnabled = ud.bool(forKey: kPrefix + "autoGapMaximumEnabled")
         let savedMaximum = ud.double(forKey: kPrefix + "autoGapMaximumDuration")
-        autoGapMaximumDuration = savedMaximum.isFinite && savedMaximum >= 0.5 ? min(savedMaximum, 10) : 3.5
+        let maximum = savedMaximum.isFinite && savedMaximum >= 0.5
+            ? min(10, max(minimum, savedMaximum)) : minimum + 2
+        autoGapMaximumDuration = maximum
+        if maximum != savedMaximum {
+            ud.set(maximum, forKey: kPrefix + "autoGapMaximumDuration")
+        }
         autoGapIgnoreFirstTrack = ud.object(forKey: kPrefix + "autoGapIgnoreFirstTrack").flatMap { $0 as? Bool } ?? true
         autoGapSkipAfterManualStop = ud.object(forKey: kPrefix + "autoGapSkipAfterManualStop").flatMap { $0 as? Bool } ?? false
         autoFadeCortinasEnabled = ud.object(forKey: kPrefix + "autoFadeCortinasEnabled").flatMap { $0 as? Bool } ?? false

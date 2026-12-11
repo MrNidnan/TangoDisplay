@@ -255,35 +255,38 @@ struct PlayerSettingsView: View {
                         LabeledContent("Minimum gap") {
                             HStack(spacing: 8) {
                                 Slider(value: $settings.autoGapDuration, in: 0.5...5, step: 0.5)
-                                Text("\(settings.autoGapDuration, format: .number.precision(.fractionLength(1)))s")
+                                Text("\(settings.autoGapDuration, specifier: "%.1f")s")
                                     .font(.system(size: 12, design: .monospaced))
                                     .frame(width: 36, alignment: .trailing)
                             }
                         }
                         Toggle("Limit maximum gap", isOn: $settings.autoGapMaximumEnabled)
-                        if let maximum = settings.autoGapMaximum {
+                        Text("Trims detected silence between tracks to at most this length. Built-in player only.")
+                            .font(.caption)
+                            .foregroundColor(.secondary)
+                        if settings.autoGapMaximumEnabled {
                             LabeledContent("Maximum gap") {
                                 HStack(spacing: 8) {
-                                    Slider(value: $settings.effectiveAutoGapMaximumDuration,
+                                    Slider(value: $settings.autoGapMaximumDuration,
                                            in: settings.autoGapDuration...10, step: 0.5)
-                                    Text("\(maximum, format: .number.precision(.fractionLength(1))) s")
+                                    Text("\(settings.autoGapMaximumDuration, specifier: "%.1f")s")
                                         .font(.system(size: 12, design: .monospaced))
-                                        .frame(width: 48, alignment: .trailing)
+                                        .frame(width: 36, alignment: .trailing)
                                 }
                             }
                         }
                         Toggle("Skip gap before first track", isOn: $settings.autoGapIgnoreFirstTrack)
                         Text("The first track in the setlist starts immediately with no silence preroll.")
                             .font(.caption)
-                            .foregroundStyle(.secondary)
+                            .foregroundColor(.secondary)
                         Toggle("Skip gap after manual stop", isOn: $settings.autoGapSkipAfterManualStop)
                         Text("After you stop a track before it ends, the next track you start plays immediately with no silence preroll.")
                             .font(.caption)
-                            .foregroundStyle(.secondary)
+                            .foregroundColor(.secondary)
                     }
                     Text("Auto-gap pads short transitions. A maximum also shortens detected silence at track boundaries when analysis is ready.")
                         .font(.caption)
-                        .foregroundStyle(.secondary)
+                        .foregroundColor(.secondary)
                 } header: {
                     groupHeading("Silence & Gaps")
                 }
