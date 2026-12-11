@@ -142,6 +142,20 @@ final class LocalPlayerSource: NSObject, ObservableObject, MusicPlayerSource {
     private var currentPaddingFrames: AVAudioFrameCount = 0
     private var preparedAutoGap: PreparedAutoGap?     // silence analysis bound to a specific (current, next) transition
     private var autoGapAnalysisTask: Task<Void, Never>?
+    private struct MaximumGapPair: Equatable {
+        let generation: Int
+        let currentID: UUID
+        let nextID: UUID
+        let nextURL: URL
+        let nextStart: Double?
+        let nextEnd: Double?
+    }
+
+    private var scheduledTrackFrames: Range<AVAudioFramePosition>?
+    private var maximumGapAnalysisPair: MaximumGapPair?
+    private var maximumGapEdges: PreparedAutoGap?
+    private var maximumGapAnalysisTask: Task<Void, Never>?
+    private var maximumGapCutoffTask: Task<Void, Never>?
     private var audioStartSampleTime: AVAudioFramePosition = 0
     private var silencePending: Bool = false
     private var manualStopPending = false             // set by a user-initiated stop; consumed by the next loadEntry
@@ -705,6 +719,7 @@ final class LocalPlayerSource: NSObject, ObservableObject, MusicPlayerSource {
         audioStartSampleTime = 0
         autoGapAnalysisTask?.cancel()
         preparedAutoGap = nil
+        resetMaximumGap()
         teardownObservers()
     }
 
@@ -824,12 +839,17 @@ final class LocalPlayerSource: NSObject, ObservableObject, MusicPlayerSource {
         audioStartSampleTime = 0
         autoGapAnalysisTask?.cancel()
         preparedAutoGap = nil
+        resetMaximumGap()
         reportCurrentState()
         reportPlaylist()
         onNextTrackUpdate?(nil)
     }
 
     func skipNext() {
+        advanceToNext()
+    }
+
+    private func advanceToNext(naturalEnd: Bool = false, outgoingTrim: Double = 0) {
         guard let id = currentEntryID else { play(); return }
         let finishedEntry = setlist.entries.first(where: { $0.id == id })
         let stopForPerformance = (finishedEntry?.isPerformance == true) && settings.stopAfterEachPerformanceTrack
@@ -845,11 +865,13 @@ final class LocalPlayerSource: NSObject, ObservableObject, MusicPlayerSource {
         setlist.markPlayed(id: id)
         if id == setlist.stopAfterEntryID { setlist.stopAfterEntryID = nil }
         if !shouldStop, let next = setlist.firstUnplayed(after: id) {
-            loadEntry(next)
+            let adjustment = naturalEnd ? maximumGapAdjustment(to: next, outgoingTrim: outgoingTrim) : nil
+            loadEntry(next, gapAdjustment: adjustment.flatMap { $0.trailingTrim <= 0.015 ? $0 : nil })
             startPlayerNode()
             isActivePlaying = true
             reportCurrentState()
         } else {
+            resetMaximumGap()
             currentEntryID = nil
             isActivePlaying = false
             replayGainStatus = ""
@@ -974,6 +996,8 @@ final class LocalPlayerSource: NSObject, ObservableObject, MusicPlayerSource {
         audioStartSampleTime = 0
         scheduleGeneration += 1
         let gen = scheduleGeneration
+        resetMaximumGap()
+        scheduledTrackFrames = startFrame..<totalFrames
         playerNode.scheduleSegment(file, startingFrame: startFrame, frameCount: frameCount,
                                    at: nil, completionCallbackType: .dataPlayedBack) { [weak self] _ in
             DispatchQueue.main.async { self?.handleTrackEnd(generation: gen) }
@@ -984,12 +1008,15 @@ final class LocalPlayerSource: NSObject, ObservableObject, MusicPlayerSource {
 
     // MARK: - Private: entry loading
 
-    private func loadEntry(_ entry: SetlistEntry, bypassAutoGap: Bool = false) {
+    private func loadEntry(_ entry: SetlistEntry, bypassAutoGap: Bool = false,
+                           gapAdjustment: PreparedAutoGap.Adjustment? = nil) {
         earlyMarkedEntryIDs.remove(entry.id)
         isCurrentEntryMarkedAsPlayed = false
         playerNode.stop()
         scheduleGeneration += 1
         let gen = scheduleGeneration
+        resetMaximumGap()
+        scheduledTrackFrames = nil
         do {
             let file = try AVAudioFile(forReading: entry.fileURL)
             audioFile = file
@@ -1026,11 +1053,13 @@ final class LocalPlayerSource: NSObject, ObservableObject, MusicPlayerSource {
                                                       ignoreFirstTrack: settings.autoGapIgnoreFirstTrack)
             // A manual stop already created the gap; don't add a second one on the next start.
             let skipForManualStop = settings.autoGapSkipAfterManualStop && manualStopPending
+            var leadingTrim: Double = 0
             if !bypassAutoGap && !skipForManualStop && !autoGapIgnored && settings.autoGapEnabled {
                 // Use the analysis prepared for this exact (outgoing, incoming) pair.
                 // currentEntryID still holds the outgoing track here (set to the new
                 // entry below). A stale/mismatched pair → nil → conservative full target.
-                let padding = preparedAutoGap?.injectedDuration(
+                leadingTrim = gapAdjustment?.leadingTrim ?? 0
+                let padding = gapAdjustment?.padding ?? preparedAutoGap?.injectedDuration(
                     currentID: currentEntryID ?? entry.id,
                     nextID: entry.id,
                     target: settings.autoGapDuration
@@ -1061,12 +1090,15 @@ final class LocalPlayerSource: NSObject, ObservableObject, MusicPlayerSource {
             preparedAutoGap = nil
             manualStopPending = false
 
-            if entry.trimStartSeconds != nil || entry.trimEndSeconds != nil {
+            if entry.trimStartSeconds != nil || entry.trimEndSeconds != nil || leadingTrim > 0 {
                 // Trim: play only [start, end]. Repeat re-loads this entry, so it re-schedules
                 // from startF; duration stays full-file so waveform/progress map to absolute time.
                 let sr = file.fileFormat.sampleRate
-                let startF = AVAudioFramePosition(max(0, (entry.trimStartSeconds ?? 0)) * sr)
-                let endF = AVAudioFramePosition(min(duration, entry.trimEndSeconds ?? duration) * sr)
+                let trimStart = AVAudioFramePosition(max(0, (entry.trimStartSeconds ?? 0)) * sr)
+                let endF = entry.trimEndSeconds.map { AVAudioFramePosition(min(duration, $0) * sr) } ?? file.length
+                let removed = AVAudioFramePosition((leadingTrim * sr).rounded(.down))
+                let startF = trimStart + min(removed, max(0, endF - trimStart - 1))
+                scheduledTrackFrames = startF..<max(startF, endF)
                 seekOffset = Double(startF) / sr
                 elapsed = seekOffset
                 let count = AVAudioFrameCount(max(0, endF - startF))
@@ -1075,6 +1107,7 @@ final class LocalPlayerSource: NSObject, ObservableObject, MusicPlayerSource {
                     DispatchQueue.main.async { self?.handleTrackEnd(generation: gen) }
                 }
             } else {
+                scheduledTrackFrames = 0..<file.length
                 playerNode.scheduleFile(file, at: nil, completionCallbackType: .dataPlayedBack) { [weak self] _ in
                     DispatchQueue.main.async { self?.handleTrackEnd(generation: gen) }
                 }
@@ -1131,6 +1164,7 @@ final class LocalPlayerSource: NSObject, ObservableObject, MusicPlayerSource {
         }
         currentEntryID = entry.id
         setlist.markPlaying(id: entry.id)
+        refreshMaximumGap()
         let resolvedConfigID = entry.pluginConfigurationID ?? configStore.defaultConfigurationID
         if let configID = resolvedConfigID, let config = configStore.configuration(id: configID) {
             if preConfigSnapshot == nil {
@@ -1159,7 +1193,104 @@ final class LocalPlayerSource: NSObject, ObservableObject, MusicPlayerSource {
 
     private func handleTrackEnd(generation: Int) {
         guard generation == scheduleGeneration else { return }
-        skipNext()
+        advanceToNext(naturalEnd: true)
+    }
+
+    private func maximumGapPair(to next: SetlistEntry) -> MaximumGapPair? {
+        guard settings.autoGapMaximum != nil, let id = currentEntryID,
+              !next.autoGapIgnored(isFirstTrack: false, ignoreFirstTrack: settings.autoGapIgnoreFirstTrack)
+        else { return nil }
+        return MaximumGapPair(generation: scheduleGeneration, currentID: id, nextID: next.id,
+                              nextURL: next.fileURL, nextStart: next.trimStartSeconds, nextEnd: next.trimEndSeconds)
+    }
+
+    private func refreshMaximumGap() {
+        guard let id = currentEntryID, let next = setlist.firstUnplayed(after: id),
+              let pair = maximumGapPair(to: next), let file = audioFile,
+              let frames = scheduledTrackFrames, !frames.isEmpty else {
+            resetMaximumGap()
+            return
+        }
+        guard pair != maximumGapAnalysisPair else { return }
+        resetMaximumGap()
+        maximumGapAnalysisPair = pair
+        let url = file.url
+        let rate = file.fileFormat.sampleRate
+        // The analyzer rounds down to frame boundaries. Stay inside each boundary's
+        // frame when converting to seconds so floating-point roundoff can't shift it.
+        let start = (Double(frames.lowerBound) + 0.5) / rate
+        let end = (Double(frames.upperBound) + 0.5) / rate
+        let minimumAnalysis = autoGapAnalysisTask
+        maximumGapAnalysisTask = Task { [weak self] in
+            await minimumAnalysis?.value
+            let analyzer = AudioSilenceAnalyzer.shared
+            guard !Task.isCancelled,
+                  let trailing = await analyzer.quietEdge(of: url, from: start, to: end, edge: .trailing),
+                  !Task.isCancelled,
+                  let leading = await analyzer.quietEdge(of: pair.nextURL, from: pair.nextStart,
+                                                         to: pair.nextEnd, edge: .leading),
+                  !Task.isCancelled else { return }
+            await MainActor.run { [weak self] in
+                guard let self, self.maximumGapAnalysisPair == pair else { return }
+                self.maximumGapEdges = PreparedAutoGap(currentID: pair.currentID, nextID: pair.nextID,
+                                                       trailing: trailing, leading: leading)
+                self.checkMaximumGapCutoff()
+            }
+        }
+    }
+
+    private func resetMaximumGap() {
+        maximumGapAnalysisTask?.cancel()
+        maximumGapAnalysisTask = nil
+        maximumGapCutoffTask?.cancel()
+        maximumGapCutoffTask = nil
+        maximumGapAnalysisPair = nil
+        maximumGapEdges = nil
+    }
+
+    private func maximumGapAdjustment(to next: SetlistEntry, outgoingTrim: Double = 0) -> PreparedAutoGap.Adjustment? {
+        guard let maximum = settings.autoGapMaximum, let pair = maximumGapPair(to: next),
+              pair == maximumGapAnalysisPair, !(settings.autoGapSkipAfterManualStop && manualStopPending)
+        else { return nil }
+        return maximumGapEdges?.adjustment(currentID: pair.currentID, nextID: next.id,
+                                           minimum: settings.autoGapDuration, maximum: maximum,
+                                           outgoingTrimApplied: outgoingTrim)
+    }
+
+    private func checkMaximumGapCutoff() {
+        guard maximumGapCutoffTask == nil, isActivePlaying, !silencePending, !isChangingDevice,
+              audioEngine.isRunning, playerNode.isPlaying,
+              let id = currentEntryID, id != setlist.stopAfterEntryID,
+              let current = setlist.entries.first(where: { $0.id == id }), !current.repeatTrack,
+              !(current.isPerformance && settings.stopAfterEachPerformanceTrack),
+              let next = setlist.firstUnplayed(after: id),
+              let adjustment = maximumGapAdjustment(to: next), adjustment.trailingTrim > 0,
+              let edges = maximumGapEdges, let frames = scheduledTrackFrames, let file = audioFile,
+              let time = playerNode.lastRenderTime, time.isSampleTimeValid,
+              let playerTime = playerNode.playerTime(forNodeTime: time)
+        else { return }
+
+        let rate = file.fileFormat.sampleRate
+        let position = Double(frames.lowerBound) / rate
+            + Double(max(0, playerTime.sampleTime - AVAudioFramePosition(currentPaddingFrames))) / rate
+        let end = Double(frames.upperBound) / rate
+        let deadline = end - adjustment.trailingTrim
+        // Allow for main-thread and render timing while staying within measured silence.
+        let cutoff = max(end - edges.trailing, deadline - 0.035)
+        if position >= cutoff {
+            guard position < end, position <= deadline + 0.015 else { return }
+            advanceToNext(naturalEnd: true, outgoingTrim: end - position)
+        } else if cutoff - position <= 0.75 {
+            let generation = scheduleGeneration
+            let delay = max(0.005, cutoff - position)
+            maximumGapCutoffTask = Task { @MainActor [weak self] in
+                try? await Task.sleep(for: .seconds(delay))
+                guard !Task.isCancelled, let self else { return }
+                self.maximumGapCutoffTask = nil
+                guard self.scheduleGeneration == generation else { return }
+                self.checkMaximumGapCutoff()
+            }
+        }
     }
 
     private func makeSilenceBuffer(format: AVAudioFormat, frameCount: AVAudioFrameCount) -> AVAudioPCMBuffer {
@@ -1937,6 +2068,7 @@ final class LocalPlayerSource: NSObject, ObservableObject, MusicPlayerSource {
               nodeTime.isSampleTimeValid,
               let playerTime = playerNode.playerTime(forNodeTime: nodeTime) else { return }
 
+        refreshMaximumGap()
         guard !silencePending else { elapsed = 0; return }
         let sampleRate = file.fileFormat.sampleRate
         guard sampleRate > 0 else { return }
@@ -1955,6 +2087,7 @@ final class LocalPlayerSource: NSObject, ObservableObject, MusicPlayerSource {
             setlist.markPlayed(id: id)
             reportPlaylist()
         }
+        checkMaximumGapCutoff()
     }
 
     /// Re-sends the current track and playlist — for when a row's tags change under the
