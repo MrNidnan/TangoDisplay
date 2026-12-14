@@ -15,8 +15,9 @@
 //     render, spending read position instead of latency. Its upstream is a custom
 //     source AU; ours is AVAudioPlayerNode, which caches its render by mSampleTime
 //     and would hand back the same block every time round that loop. So we feed
-//     `latency` zeros once and accept cfg.latency of delay — 784 samples, 17.8 ms
-//     at 44.1 kHz — declared through -latency.
+//     `latency` zeros once and accept cfg.latency of delay, declared through
+//     -latency. With Decrackle off that is ~2100 samples, ~48 ms at 44.1 kHz; with it
+//     on, the body/fine/carpet stages' look-ahead takes it to ~11300, ~256 ms.
 //
 //   * Declick also gets the per-track reset that EmbraceNG gives only to dehum, so
 //     the previous record's tail does not bleed 18 ms into the next one.
@@ -26,6 +27,7 @@
 
 #import "shellac/declick_core.h"
 #import "shellac/dehum_core.h"
+#import "shellac/retune_core.h"
 
 #import <AVFoundation/AVFoundation.h>
 #import <os/log.h>
@@ -38,11 +40,12 @@
 const OSType TDRestorationManufacturer = 'TgDs';
 const OSType TDDeclickSubType          = 'dclk';
 const OSType TDDehumSubType            = 'dhum';
+const OSType TDRetuneSubType           = 'rtun';
 
-NSString * const TDShellacFiltersVersion = @"1.0.1";
+NSString * const TDShellacFiltersVersion = @"1.1.3";
 
 static const int sMaxChannels   = 2;
-static const int sMaxParameters = 8;
+static const int sMaxParameters = 9;
 
 static os_log_t sLog(void)
 {
@@ -283,12 +286,13 @@ struct TDDeclickDSP {
         declick::Params p = declick::Params::defaults();
 
         p.sensitivity = state->get(TDDeclickParamSensitivity);
-        p.extent      = state->get(TDDeclickParamExtent);
-        p.maxLengthMs = state->get(TDDeclickParamMaxLengthMs);
-        p.depth       = state->get(TDDeclickParamDepth);
-        p.passes      = (int)lrintf(state->get(TDDeclickParamPasses));
         p.order       = (int)lrintf(state->get(TDDeclickParamOrder));
-        p.dryWet      = state->isBypassed() ? 0.0f : state->get(TDDeclickParamDryWet);
+        p.decrackle   = state->get(TDDeclickParamDecrackle) >= 0.5f;
+        p.deepTop     = state->get(TDDeclickParamDeepTopBand) >= 0.5f;
+        // Upstream's plug-ins reach only these four; everything else stays at the
+        // default every later stage was tuned against.
+        p.restrictToControls();
+        if (state->isBypassed()) p.dryWet = 0.0f;
         p.sanitize();
 
         return p;
@@ -334,7 +338,7 @@ struct TDDeclickDSP {
             }
         }
 
-        // Only Max Repair and Model Order reach here. Past the first call it allocates
+        // Only Model Order and Decrackle reach here. Past the first call it allocates
         // nothing — see the buffer envelope in declick::Config — but configure() empties
         // the pipeline, so it has to be primed again before the next pull.
         for (int i = 0; i < channels; i++) {
@@ -389,14 +393,14 @@ struct TDDeclickDSP {
 {
     declick::Params defaults = declick::Params::defaults();
 
+    // Decrackle defaults off here, unlike upstream: TangoDisplay pays declick's
+    // look-ahead as delay (see the top of this file), and Decrackle takes that from
+    // ~48 ms to ~256 ms.
     return @[
-        sMakeParameter(@"sensitivity", @"Sensitivity",  TDDeclickParamSensitivity, 0,   1,  defaults.sensitivity, kAudioUnitParameterUnit_Generic),
-        sMakeParameter(@"extent",      @"Extent",       TDDeclickParamExtent,      0,   1,  defaults.extent,      kAudioUnitParameterUnit_Generic),
-        sMakeParameter(@"maxLength",   @"Max Repair",   TDDeclickParamMaxLengthMs, 0.2, 20, defaults.maxLengthMs, kAudioUnitParameterUnit_Milliseconds),
-        sMakeParameter(@"depth",       @"Repair Depth", TDDeclickParamDepth,       0,   1,  defaults.depth,       kAudioUnitParameterUnit_Generic),
-        sMakeParameter(@"passes",      @"Passes",       TDDeclickParamPasses,      1,   3,  defaults.passes,      kAudioUnitParameterUnit_Indexed),
-        sMakeParameter(@"order",       @"Model Order",  TDDeclickParamOrder,       declick::kMinOrder, declick::kMaxOrder, defaults.order, kAudioUnitParameterUnit_Indexed),
-        sMakeParameter(@"dryWet",      @"Dry/Wet",      TDDeclickParamDryWet,      0,   1,  defaults.dryWet,      kAudioUnitParameterUnit_Generic)
+        sMakeParameter(@"sensitivity", @"Sensitivity", TDDeclickParamSensitivity, 0,  1,   defaults.sensitivity, kAudioUnitParameterUnit_Generic),
+        sMakeParameter(@"order",       @"Model Order", TDDeclickParamOrder,       64, 256, defaults.order,       kAudioUnitParameterUnit_Indexed),
+        sMakeParameter(@"decrackle",   @"Decrackle",   TDDeclickParamDecrackle,   0,  1,   0,                    kAudioUnitParameterUnit_Boolean),
+        sMakeParameter(@"deepTop",     @"Deep Top-Band Cleaning", TDDeclickParamDeepTopBand, 0, 1, defaults.deepTop ? 1 : 0, kAudioUnitParameterUnit_Boolean)
     ];
 }
 
@@ -503,7 +507,7 @@ struct TDDehumDSP {
         p.harmonics   = (int)lrintf(state->get(TDDehumParamHarmonics));
         p.frequency   = state->get(TDDehumParamFrequency);
         p.rumbleHz    = state->get(TDDehumParamRumbleHz);
-        p.dryWet      = state->isBypassed() ? 0.0f : state->get(TDDehumParamDryWet);
+        p.dryWet      = state->isBypassed() ? 0.0f : 1.0f;
         p.sanitize();
 
         return p;
@@ -698,8 +702,7 @@ static int sScoutHumLines(NSURL *fileURL, float sensitivity, float searchTo,
         sMakeParameter(@"searchTo",    @"Search To",   TDDehumParamSearchTo,    40,  dehum::kSearchCeil,   defaults.searchTo,  kAudioUnitParameterUnit_Hertz),
         sMakeParameter(@"harmonics",   @"Harmonics",   TDDehumParamHarmonics,   1,   dehum::kMaxHarmonics, defaults.harmonics, kAudioUnitParameterUnit_Indexed),
         sMakeParameter(@"frequency",   @"Frequency",   TDDehumParamFrequency,   0,   500, defaults.frequency,   kAudioUnitParameterUnit_Hertz),
-        sMakeParameter(@"rumble",      @"Rumble",      TDDehumParamRumbleHz,    0,   200, defaults.rumbleHz,    kAudioUnitParameterUnit_Hertz),
-        sMakeParameter(@"dryWet",      @"Dry/Wet",     TDDehumParamDryWet,      0,   1,   defaults.dryWet,      kAudioUnitParameterUnit_Generic)
+        sMakeParameter(@"rumble",      @"Rumble",      TDDehumParamRumbleHz,    0,   200, defaults.rumbleHz,    kAudioUnitParameterUnit_Hertz)
     ];
 }
 
@@ -815,6 +818,224 @@ static int sScoutHumLines(NSURL *fileURL, float sensitivity, float searchTo,
 @end
 
 
+#pragma mark - Retune
+
+// Varispeed: speed and pitch move together, the record turning faster or slower.
+//
+// The one unit here whose output and input run at different rates. Every other unit
+// processes in place; this one pulls `ratio` times as many input frames as it is
+// asked to render, through retune::Resampler, and keeps whatever it made beyond the
+// request for the next render. AVAudioPlayerNode caches its render by mSampleTime
+// (see the note at the top of this file), so each pull carries its own input clock,
+// advancing by the frames pulled. The player's own timeline therefore counts input
+// frames, which keeps the host's elapsed time in track time at any speed.
+//
+// At 0 % on a whole-sample position the core copies input to output, so leaving the
+// unit in the graph at its default costs nothing and delays nothing.
+
+struct TDRetuneDSP {
+    retune::Resampler resampler;
+
+    double sampleRate = 44100;
+    int    channels   = 2;
+    bool   configured = false;
+    float  activePercent = 0;
+
+    AUAudioFrameCount maxFrames = 4096;
+
+    std::vector<float> pulled[sMaxChannels];   // planar, as the upstream node hands it
+    std::vector<float> interleaved;
+    std::vector<float> out;                    // interleaved output not yet handed on
+    size_t             outRead = 0;            // frames of `out` already handed on
+
+    Float64 inputTime = 0;
+    bool    haveInputTime = false;
+
+    std::atomic<bool> forgetPending;
+
+    TDRetuneDSP() : forgetPending(false) { }
+
+    static double ratioFor(float percent) { return retune::ratioOfPercent(percent); }
+
+    void restart(double rate, int chans, AUAudioFrameCount frames)
+    {
+        sampleRate = rate;
+        channels   = chans;
+        maxFrames  = std::max<AUAudioFrameCount>(frames, 64);
+
+        for (int i = 0; i < sMaxChannels; i++) pulled[i].assign(maxFrames, 0.0f);
+        interleaved.assign((size_t)maxFrames * chans, 0.0f);
+        // Room for a full chunk of output at the fastest speed on top of a render's
+        // leftovers, so process() never has to grow it on the render thread.
+        out.clear();
+        out.reserve((size_t)(maxFrames * 4 + 4096) * chans);
+        outRead = 0;
+
+        resampler.configure((unsigned)chans, rate, ratioFor(activePercent));
+        configured = true;
+    }
+
+    void update(const TDRestorationState *state)
+    {
+        float percent = state->get(0);
+        if (!std::isfinite(percent)) percent = 0;
+        percent = std::min((float)retune::kMaxPercent, std::max((float)retune::kMinPercent, percent));
+
+        // A new track starts at its own speed straight away rather than gliding to it.
+        if (forgetPending.exchange(false, std::memory_order_relaxed)) {
+            activePercent = percent;
+            resampler.reset(ratioFor(percent));
+            out.clear();
+            outRead = 0;
+            return;
+        }
+
+        if (percent != activePercent) {
+            activePercent = percent;
+            resampler.setRatio(ratioFor(percent));   // glides, like a platter coming up to speed
+        }
+    }
+
+    size_t available() const { return out.size() / (size_t)channels - outRead; }
+
+    AUAudioUnitStatus render(const AudioTimeStamp *timestamp, AUAudioFrameCount frames,
+                             AudioBufferList *outputData, AURenderPullInputBlock pull)
+    {
+        if (!haveInputTime) {
+            inputTime = timestamp->mSampleTime;
+            haveInputTime = true;
+        }
+
+        AudioBufferList *list = (AudioBufferList *)alloca(offsetof(AudioBufferList, mBuffers)
+                                                         + sizeof(AudioBuffer) * channels);
+        list->mNumberBuffers = (UInt32)channels;
+
+        // Bounded: each pass at least one input frame, and the core emits about
+        // `speed` output frames per input frame once its look-ahead is full.
+        for (int pass = 0; pass < 16 && available() < frames; pass++) {
+            double speed = std::max(resampler.speed(), 0.5);
+            double want  = std::ceil((double)(frames - available()) * speed) + 2;
+            AUAudioFrameCount chunk = (AUAudioFrameCount)std::min<double>(want, maxFrames);
+
+            for (int i = 0; i < channels; i++) {
+                list->mBuffers[i].mNumberChannels = 1;
+                list->mBuffers[i].mDataByteSize   = chunk * sizeof(float);
+                list->mBuffers[i].mData           = pulled[i].data();
+            }
+
+            AudioTimeStamp ts = *timestamp;
+            ts.mSampleTime = inputTime;
+            ts.mFlags |= kAudioTimeStampSampleTimeValid;
+
+            AudioUnitRenderActionFlags flags = 0;
+            AUAudioUnitStatus err = pull(&flags, &ts, chunk, 0, list);
+            if (err) return err;
+            inputTime += chunk;
+
+            for (int c = 0; c < channels; c++) {
+                const float *src = (const float *)list->mBuffers[c].mData;
+                for (AUAudioFrameCount f = 0; f < chunk; f++) {
+                    interleaved[(size_t)f * channels + c] = src[f];
+                }
+            }
+
+            resampler.process(interleaved.data(), chunk, out);
+        }
+
+        size_t ready = std::min<size_t>(available(), frames);
+        int count = std::min((int)outputData->mNumberBuffers, channels);
+
+        for (int c = 0; c < count; c++) {
+            float *dst = (float *)outputData->mBuffers[c].mData;
+            const float *src = out.data() + outRead * channels + c;
+            for (size_t f = 0; f < ready; f++) dst[f] = src[f * channels];
+            for (size_t f = ready; f < frames; f++) dst[f] = 0;
+        }
+        outRead += ready;
+
+        // Drop what has been handed on once it is the bulk of the buffer. erase() only
+        // moves the remainder down; the capacity stays, so nothing is allocated.
+        if (outRead && outRead * 2 >= out.size() / channels) {
+            out.erase(out.begin(), out.begin() + (ptrdiff_t)(outRead * channels));
+            outRead = 0;
+        }
+
+        return noErr;
+    }
+};
+
+
+@interface TDRetuneUnit : TDRestorationUnit
+@end
+
+
+@implementation TDRetuneUnit {
+    TDRetuneDSP *_dsp;
+}
+
+- (NSArray<AUParameter *> *) createParameters
+{
+    return @[
+        sMakeParameter(@"speed", @"Speed", TDRetuneParamPercent,
+                       retune::kMinPercent, retune::kMaxPercent, 0, kAudioUnitParameterUnit_Percent)
+    ];
+}
+
+
+- (void) createDSP  { _dsp = new TDRetuneDSP(); }
+- (void) destroyDSP { delete _dsp; _dsp = NULL; }
+
+- (BOOL) canProcessInPlace { return NO; }
+
+
+- (void) configureDSPWithSampleRate:(double)sampleRate channels:(int)channels
+{
+    _dsp->restart(sampleRate, channels, [self maximumFramesToRender]);
+    _dsp->update([self state]);
+}
+
+
+- (void) td_forgetTrack
+{
+    _dsp->forgetPending.store(true, std::memory_order_relaxed);
+}
+
+
+- (NSTimeInterval) latency
+{
+    if (!_dsp || !_dsp->configured || _dsp->sampleRate <= 0) return 0;
+    return _dsp->resampler.latencyFrames() / _dsp->sampleRate;
+}
+
+
+- (AUInternalRenderBlock) createRenderBlock
+{
+    TDRetuneDSP        *dsp   = _dsp;
+    TDRestorationState *state = [self state];
+
+    return ^AUAudioUnitStatus(
+        AudioUnitRenderActionFlags *actionFlags,
+        const AudioTimeStamp       *timestamp,
+        AUAudioFrameCount           frameCount,
+        NSInteger                   outputBusNumber,
+        AudioBufferList            *outputData,
+        const AURenderEvent        *realtimeEventListHead,
+        AURenderPullInputBlock      pullInputBlock)
+    {
+        if (!pullInputBlock) return kAudioUnitErr_NoConnection;
+        if (frameCount > dsp->maxFrames) return kAudioUnitErr_TooManyFramesToProcess;
+
+        AUAudioUnitStatus err = sPrepareBufferList(outputData, frameCount);
+        if (err) return err;
+
+        dsp->update(state);
+        return dsp->render(timestamp, frameCount, outputData, pullInputBlock);
+    };
+}
+
+@end
+
+
 #pragma mark - Registration and entry points
 
 static AudioComponentDescription sDescription(OSType subType)
@@ -849,15 +1070,23 @@ BOOL TDRestorationRegister(void)
                                  name: @"TangoDisplay: Dehum"
                               version: 1];
 
+        acd = sDescription(TDRetuneSubType);
+        [AUAudioUnit registerSubclass: [TDRetuneUnit class]
+               asComponentDescription: acd
+                                 name: @"TangoDisplay: Retune"
+                              version: 1];
+
         // registerSubclass: publishes through AudioComponentRegister, which makes the
         // unit visible to AudioComponentFindNext in this process. It is not guaranteed
         // to reach AVAudioUnitComponentManager, which is why the host instantiates by
         // description rather than through the plugin picker. Confirm it took.
         AudioComponentDescription declick = sDescription(TDDeclickSubType);
         AudioComponentDescription dehum   = sDescription(TDDehumSubType);
+        AudioComponentDescription retune  = sDescription(TDRetuneSubType);
 
         available = (AudioComponentFindNext(NULL, &declick) != NULL) &&
-                    (AudioComponentFindNext(NULL, &dehum)   != NULL);
+                    (AudioComponentFindNext(NULL, &dehum)   != NULL) &&
+                    (AudioComponentFindNext(NULL, &retune)  != NULL);
 
         if (!available) {
             os_log_error(sLog(), "component registration did not take; restoration unavailable");
@@ -946,15 +1175,11 @@ int TDRestorationSelfTest(void)
             if (at < n) dirty[at] += (k % 2 ? 2.5f : -2.5f);
         }
 
+        // The host's settings: upstream defaults with Decrackle off, held to the
+        // reachable controls exactly as paramsFrom() does.
         declick::Params p = declick::Params::defaults();
-        // Repair depth 1 rather than the default 0. At 0 the core deliberately
-        // subtracts only the calibrated fraction of each click (wienerMax, 0.45) —
-        // the setting that adds the least error of its own on real material, but one
-        // that leaves half the click behind by design and so gives the test no margin.
-        // 1 replaces the damaged samples outright, which is the same detect-and-
-        // interpolate path with an unambiguous answer.
-        p.depth = 1.0f;
-        p.sanitize();
+        p.decrackle = false;
+        p.restrictToControls();
 
         declick::Config cfg;
         cfg.compute(p, rate);
@@ -1012,5 +1237,48 @@ int TDRestorationSelfTest(void)
         if (!(after > 0) || (before / after < 10.0)) result |= 2;
     }
 
+    // --- Retune: +10 % must move a 440 Hz tone to 484 Hz ----------------------------
+    {
+        const size_t n = (size_t)(2.0 * rate);
+
+        std::vector<float> tone(n);
+        for (size_t i = 0; i < n; i++) tone[i] = (float)(0.5 * sin(2.0 * M_PI * 440.0 * (double)i / rate));
+
+        retune::Resampler rs;
+        rs.configure(1, rate, retune::ratioOfPercent(10.0));
+
+        std::vector<float> out;
+        out.reserve(n);
+        rs.process(tone.data(), n, out);
+
+        double shifted = sMagnitudeAt(out, 484.0, rate);
+        double original = sMagnitudeAt(out, 440.0, rate);
+        size_t expected = (size_t)((double)n / 1.1);
+
+        bool shorter = out.size() + 200 > expected && out.size() < expected + 200;
+        if (!shorter || !(shifted > 10.0 * original)) result |= 4;
+    }
+
     return result;
+}
+
+
+double TDRetuneTagPercent(NSString *tag)
+{
+    return tag ? retune::tagPercent(tag.UTF8String) : 0.0;
+}
+
+
+double TDRetuneCents(double percent)
+{
+    return retune::centsOfPercent(percent);
+}
+
+
+BOOL TDRetuneParse(NSString *text, double *outPercent)
+{
+    double percent = 0;
+    if (!text || !retune::parseValue(text.UTF8String, false, percent) || !std::isfinite(percent)) return NO;
+    if (outPercent) *outPercent = std::min(retune::kMaxPercent, std::max(retune::kMinPercent, percent));
+    return YES;
 }

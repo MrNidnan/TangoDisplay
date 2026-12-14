@@ -518,11 +518,11 @@ Saves a snapshot of the current setlist as a named report. The report captures e
 
 ## Shellac Restoration
 
-Click the **Restoration** button (sparkles icon) in the Setlist toolbar to open the restoration popover. It hosts two filters aimed squarely at 78 rpm transfers, and they run **before** the equaliser — the record is repaired first, then shaped.
+Click the **Restoration** button (sparkles icon) in the Setlist toolbar to open the restoration popover. It hosts two filters aimed squarely at 78 rpm transfers, plus a speed control, and they all run **before** the equaliser — the record is repaired first, then shaped.
 
 Like the ReplayGain button, Restoration is **never disabled** — you can set it up while building the setlist, before playback has started.
 
-Both come from [ShellacFilters](https://github.com/shaforostoff/shellacfilters) by Nick Shaforostov (MIT), trained on shellac transfers including those from tangotunes.com and tangotimetravel.be. The DSP cores are built on the [Airwindows](https://www.airwindows.com) framework by Chris Johnson, and the Audio Unit wrapper TangoDisplay runs them in is adapted from [EmbraceNG](https://github.com/shaforostoff/EmbraceNG)'s `RestorationAudioUnit.mm` (© 2024 Ricci Adams, MIT / 1-clause BSD).
+All three come from [ShellacFilters](https://github.com/shaforostoff/shellacfilters) by Nick Shaforostov (MIT), trained on shellac transfers including those from tangotunes.com and tangotimetravel.be. The DSP cores are built on the [Airwindows](https://www.airwindows.com) framework by Chris Johnson, and the Audio Unit wrapper TangoDisplay runs them in is adapted from [EmbraceNG](https://github.com/shaforostoff/EmbraceNG)'s `RestorationAudioUnit.mm` (© 2024 Ricci Adams, MIT / 1-clause BSD).
 
 > **Screenshot placeholder:** Restoration popover with Declick and Dehum sections
 
@@ -534,15 +534,14 @@ Removes the clicks and pops of surface wear. It fits a predictive model to each 
 
 | Control | What it does |
 |---|---|
-| **Sensitivity** | How readily a sample is called a click. The default puts the trigger at 3.9 sigma above the local noise estimate; on 78 rpm tango transfers that takes impulsive events from roughly 71 per second down to 14. |
-| **Extent** | How far each detection spreads into the tail of the click. |
-| **Max repair** | The longest stretch that may be reconstructed. Damage longer than this is left alone rather than guessed at. |
-| **Repair depth** | How much of the estimated click is subtracted. 0 is the setting measured to add the least error of its own; raising it removes more of each click but substitutes more guesswork. |
-| **Passes** | How many times the detector sweeps each block. A second pass catches clicks the first pass's repairs uncover. |
-| **Model order** | Taps in the predictive model — the lever that pays most, and the one that costs most CPU. The default stops at 64. |
-| **Dry/Wet** | Blend against the original. 0 passes the input through untouched, for A/B. |
+| **Sensitivity** | How readily a sample is called a click. The default, 0.9, puts the trigger at 2.85 sigma; weak detections get only a partial repair, so it reaches the small clicks while taking little from clean records. |
+| **Model order** | 64, 128 or 256 taps in the predictive model. 128 is the balance — about 1 dB more removal than 64 and less harm, at about twice the CPU. 256 changes clean records least but misses some short clicks. |
+| **Decrackle** | Off by default. Runs every stage after the click repair — shape fit, body, fine, micro and mid stages, flank repair and crackle floor — to take out the crackle carpet as well as the clicks. Off leaves only detect-and-interpolate, so the music is left as it is. |
+| **Deep top-band cleaning** | Needs Decrackle. Clips crackle above 4.5 kHz to twice its background instead of four times: more crackle goes, and more of the air with it. |
 
-Declick adds about **18 ms of latency** while it is engaged — inaudible in the room, and below the resolution of every timing feature in the app. Note that Dry/Wet at 0 still runs the filter, so that A/B lines up sample for sample; to stop paying the CPU cost, switch Declick off.
+As upstream recommends, the other repair settings are held at the defaults every stage was tuned against.
+
+Declick adds about **48 ms of latency**, and about **256 ms with Decrackle on**. TangoDisplay keeps the filter in the signal path on every track so that switching restoration on or off never interrupts playback, which means that delay is always there: it plays as silence at the start of each track and trims as much from the end. At 48 ms that goes unnoticed; with Decrackle it is a quarter of a second, which is why Decrackle is off by default here even though it is on in the upstream plug-ins.
 
 ### Dehum
 
@@ -556,9 +555,19 @@ Removes continuous narrowband tones — mains hum, and the off-frequency drones 
 | **Search to** | Top of the automatic search range. Hum lives low; searching higher finds sustained musical notes instead. |
 | **Harmonics** | Multiples of each line to cancel as well. Mains buzz has them; disc-transfer drones usually do not. |
 | **Frequency** | 0 detects the line automatically. Set a frequency to pin the notch when you already know what you are removing. |
-| **Dry/Wet** | Blend against the original. At 0 the detector keeps tracking, so switching back is instant. |
 
 Finding a hum takes time — from a few seconds for an obvious line to the better part of a minute for one buried in rumble. TangoDisplay scans the opening of each track in the background as it loads, so the line is usually cancelled from the first bar rather than a minute in.
+
+### Retune
+
+Varispeed: speed and pitch move together, as if the record were turning faster or slower — no time-stretching. It corrects transfers cut or digitised at the wrong speed; 78s were cut anywhere from 70 to 82 rpm.
+
+| Control | What it does |
+|---|---|
+| **Speed** | −20 % to +20 %. +1 % plays one per cent faster and about 17 cents sharper; the pitch change is shown in cents below. Moves glide like a platter coming up to speed, with no click. 0 leaves the audio untouched and adds no delay. |
+| **Speed from RETUNE tags** | Each new track starts at the speed in its `RETUNE` tag, as written by foo_rubato (`-1.72% to A=440`). Tracks without one, or with a correction under 1 %, play at their own speed. The Speed slider follows each track. |
+
+Retune is independent of the restoration **Enabled** switch and the per-track overrides. Without tags, a Speed setting holds across tracks — cortinas included — until you change it, like a turntable's pitch fader. Track times and the progress bar stay in track time, so a track played at +5 % finishes about 5 % sooner than its displayed length.
 
 ### Skip on cortinas
 

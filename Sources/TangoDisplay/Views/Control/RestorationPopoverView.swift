@@ -17,7 +17,6 @@ import TangoDisplayObjC
 struct RestorationPopoverView: View {
     @EnvironmentObject private var settings: AppSettings
 
-    @State private var showDeclickAdvanced = false
     @State private var showDehumAdvanced = false
 
     private var r: Binding<RestorationSettings> { $settings.restoration }
@@ -50,8 +49,10 @@ struct RestorationPopoverView: View {
             Divider()
             dehumSection
             Divider()
+            retuneSection
+            Divider()
 
-            Text("Declick and Dehum by Nick Shaforostov — MIT\nShellacFilters v\(TDShellacFiltersVersion)")
+            Text("Declick, Dehum and Retune by Nick Shaforostov — MIT\nShellacFilters v\(TDShellacFiltersVersion)")
                 .font(.system(size: 10))
                 .foregroundStyle(.secondary)
                 .multilineTextAlignment(.center)
@@ -71,59 +72,47 @@ struct RestorationPopoverView: View {
                 Text("Declick").font(.headline)
             }
             .help("Detects clicks as spikes in an autoregressive model's prediction residual "
-                + "and reconstructs what the waveform should have been. Adds about 18 ms of "
-                + "latency while it is engaged.")
+                + "and reconstructs what the waveform should have been. Adds about 48 ms of "
+                + "latency, about 256 ms with Decrackle on.")
 
             VStack(alignment: .leading, spacing: 8) {
                 row("Sensitivity", r.declickSensitivity, 0...1, "%.2f",
-                    help: "How readily a sample is called a click. The default puts the "
-                        + "trigger at 3.9 sigma above the local noise estimate; on 78 rpm "
-                        + "tango transfers that takes impulsive events from roughly 71 per "
-                        + "second down to 14. Raise it towards 0.8 to catch more, at the "
-                        + "cost of flagging music as damage.")
+                    help: "How readily a sample is called a click. The default, 0.9, puts the "
+                        + "trigger at 2.85 sigma; weak detections get only a partial repair, "
+                        + "so it reaches the small clicks while taking little from clean "
+                        + "records.")
 
-                row("Extent", r.declickExtent, 0...1, "%.2f",
-                    help: "How far each detection spreads outwards into the tail of the "
-                        + "click. Higher repairs more of the decay; too high starts "
-                        + "replacing good audio either side of it.")
-
-                advancedToggle("Advanced", isOpen: $showDeclickAdvanced)
-
-                if showDeclickAdvanced {
-                    VStack(alignment: .leading, spacing: 8) {
-                        row("Max repair", r.declickMaxLengthMs, 0.2...20, "%.1f ms",
-                            help: "The longest single stretch that may be reconstructed. "
-                                + "Damage longer than this is left alone rather than "
-                                + "guessed at.")
-
-                        row("Repair depth", r.declickDepth, 0...1, "%.2f",
-                            help: "How much of the estimated click is subtracted. 0 is the "
-                                + "setting measured to add the least error of its own, "
-                                + "against real clicks injected into a clean master at "
-                                + "known positions. Raising it removes more of each click "
-                                + "but substitutes more guesswork.")
-
-                        row("Passes", r.declickPasses, 1...3, "%.0f", step: 1,
-                            help: "How many times the detector sweeps each block. A second "
-                                + "pass catches clicks that the first pass's repairs "
-                                + "uncover.")
-
-                        row("Model order", r.declickOrder, 8...256, "%.0f", step: 8,
-                            help: "Taps in the autoregressive model that predicts what the "
-                                + "waveform should have been. The lever that pays most: "
-                                + "against injected-click ground truth, 128 takes "
-                                + "whole-file error from +0.60 to +1.31 dB and 256 to "
-                                + "+2.55 dB. It also costs real CPU and adds latency, "
-                                + "which is why the default stops at 64.")
-
-                        row("Dry/Wet", r.declickDryWet, 0...1, "%.2f",
-                            help: "Blend of the repaired signal against the original. "
-                                + "0 passes the input through untouched — useful for A/B, "
-                                + "though the filter still runs. To stop paying for it, "
-                                + "switch Declick off.")
+                HStack(spacing: 8) {
+                    Text("Model order")
+                        .font(.system(size: 11))
+                        .frame(width: 78, alignment: .leading)
+                    Picker("Model order", selection: r.declickOrder) {
+                        Text("64").tag(Float(64))
+                        Text("128").tag(Float(128))
+                        Text("256").tag(Float(256))
                     }
-                    .padding(.leading, 10)
+                    .pickerStyle(.segmented)
+                    .labelsHidden()
                 }
+                .help("Taps in the model that predicts what the waveform should have been. "
+                    + "128 is the balance: about 1 dB more removal than 64 and less harm, at "
+                    + "about twice the CPU. 256 changes clean records least but misses some "
+                    + "short clicks.")
+
+                Toggle("Decrackle", isOn: r.declickDecrackle)
+                    .font(.system(size: 11))
+                    .help("Runs every stage after the click repair: the shape fit, the body, "
+                        + "fine, micro and mid stages, the flank repair and the crackle floor. "
+                        + "Off leaves only detect-and-interpolate, so the music is left as it "
+                        + "is and more crackle stays. Raises declick's latency from about 48 ms "
+                        + "to about 256 ms, which also trims that much from the end of each track.")
+
+                Toggle("Deep top-band cleaning", isOn: r.declickDeepTopBand)
+                    .font(.system(size: 11))
+                    .disabled(!settings.restoration.declickDecrackle)
+                    .help("Clips crackle above 4.5 kHz to twice its background instead of four "
+                        + "times: more of the top-band crackle goes, and more of the air with it. "
+                        + "Needs Decrackle.")
             }
             .disabled(!settings.restoration.declickEnabled)
         }
@@ -183,16 +172,53 @@ struct RestorationPopoverView: View {
                                 + "the file before it plays. Set a frequency to pin the "
                                 + "notch there instead, when you already know what you are "
                                 + "removing.")
-
-                        row("Dry/Wet", r.dehumDryWet, 0...1, "%.2f",
-                            help: "Blend of the processed signal against the original. "
-                                + "0 passes the input through untouched, while the detector "
-                                + "keeps tracking, so switching back is instant.")
                     }
                     .padding(.leading, 10)
                 }
             }
             .disabled(!settings.restoration.dehumEnabled)
+        }
+    }
+
+    // MARK: - Retune
+
+    private var retuneSection: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Text("Retune").font(.headline)
+                .help("Varispeed: speed and pitch move together, like a record turning faster "
+                    + "or slower. Corrects transfers cut or digitised at the wrong speed. "
+                    + "Independent of the Enabled switch above.")
+
+            HStack(spacing: 8) {
+                Text("Speed")
+                    .font(.system(size: 11))
+                    .frame(width: 78, alignment: .leading)
+
+                AppSlider(value: r.retunePercent, range: -20...20, step: 0.05)
+                    .frame(maxWidth: .infinity)
+
+                RetuneSpeedField(percent: r.retunePercent)
+                    .frame(width: 62)
+            }
+            .help("+1 % plays one per cent faster and about 17 cents sharper. Moves glide, "
+                + "with no click or jump in pitch. Applies to every track until changed. "
+                + "Type a value such as +1.5, -2 or -30c (cents) and press Return.")
+
+            HStack {
+                Text(String(format: "%+.0f cents", TDRetuneCents(Double(settings.restoration.retunePercent))))
+                    .font(.system(size: 10, design: .monospaced))
+                    .foregroundStyle(.secondary)
+                Spacer()
+                Button("Reset") { settings.restoration.retunePercent = 0 }
+                    .controlSize(.small)
+                    .disabled(settings.restoration.retunePercent == 0)
+            }
+
+            Toggle("Speed from RETUNE tags", isOn: r.retuneFromTags)
+                .font(.system(size: 11))
+                .help("Each new track starts at the speed in its RETUNE tag, as written by "
+                    + "foo_rubato (\"-1.72% to A=440\"). Tracks without one, or with a "
+                    + "correction under 1 %, play at their own speed.")
         }
     }
 
@@ -238,5 +264,45 @@ struct RestorationPopoverView: View {
         }
         .buttonStyle(.plain)
         .foregroundStyle(.secondary)
+    }
+}
+
+
+/// The Speed readout, editable. Return, leaving the field, or Esc (the app-wide Esc
+/// handler drops focus) applies what was typed; anything that does not parse puts the
+/// current value back.
+private struct RetuneSpeedField: View {
+    @Binding var percent: Float
+    @State private var text = ""
+    @FocusState private var focused: Bool
+
+    var body: some View {
+        TextField("Speed", text: $text)
+            .font(.system(size: 11, design: .monospaced))
+            .multilineTextAlignment(.trailing)
+            .textFieldStyle(.roundedBorder)
+            .labelsHidden()
+            .focused($focused)
+            .onSubmit(commit)
+            .onChange(of: focused) { isFocused in
+                if !isFocused { commit() }
+            }
+            .onChange(of: percent) { _ in
+                if !focused { text = Self.format(percent) }
+            }
+            .onAppear { text = Self.format(percent) }
+    }
+
+    private func commit() {
+        var parsed = 0.0
+        if TDRetuneParse(text, &parsed) {
+            // Round to the slider's 0.05 % step so the two always agree.
+            percent = Float((parsed * 20).rounded() / 20)
+        }
+        text = Self.format(percent)
+    }
+
+    private static func format(_ value: Float) -> String {
+        String(format: "%+.2f%%", value)
     }
 }

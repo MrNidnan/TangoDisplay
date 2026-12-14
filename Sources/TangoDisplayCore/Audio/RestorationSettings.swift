@@ -8,9 +8,11 @@ import Foundation
 /// build keeps its defaults instead of failing to decode.
 ///
 /// Numeric defaults mirror `declick::Params::defaults()` and `dehum::Params::defaults()`
-/// exactly; the rationale for each is in `Sources/TangoDisplayObjC/shellac/*_core.h`,
-/// and the tooltips in RestorationPopoverView condense it. If those defaults ever
-/// change upstream, change them here too — the self-test does not catch a mismatch.
+/// exactly, with one deliberate exception: Decrackle is off, because TangoDisplay pays
+/// declick's look-ahead as delay and Decrackle takes it from ~48 ms to ~256 ms. The
+/// rationale for each is in `Sources/TangoDisplayObjC/shellac/*_core.h`, and the tooltips
+/// in RestorationPopoverView condense it. If those defaults ever change upstream, change
+/// them here too — the self-test does not catch a mismatch.
 public struct RestorationSettings: Codable, Equatable {
 
     // MARK: Engagement
@@ -23,15 +25,13 @@ public struct RestorationSettings: Codable, Equatable {
     /// substitutes guesswork and the 67 Hz rumble filter costs real bass.
     public var skipOnCortinas: Bool = true
 
-    // MARK: Declick — in TDDeclickParam order
+    // MARK: Declick — the controls upstream exposes (see TDDeclickParam)
 
-    public var declickSensitivity: Float = 0.6
-    public var declickExtent: Float = 0.5
-    public var declickMaxLengthMs: Float = 4.0
-    public var declickDepth: Float = 0.0
-    public var declickPasses: Float = 2
-    public var declickOrder: Float = 64
-    public var declickDryWet: Float = 1.0
+    public var declickSensitivity: Float = 0.9
+    /// 64, 128 or 256.
+    public var declickOrder: Float = 128
+    public var declickDecrackle: Bool = false
+    public var declickDeepTopBand: Bool = false
 
     // MARK: Dehum — in TDDehumParam order
 
@@ -43,7 +43,13 @@ public struct RestorationSettings: Codable, Equatable {
     public var dehumFrequency: Float = 0.0
     /// 0 = off. Broadband rumble is a different defect from hum but shares the band.
     public var dehumRumbleHz: Float = 67.0
-    public var dehumDryWet: Float = 1.0
+
+    // MARK: Retune — varispeed, speed and pitch together
+
+    /// Speed change in per cent, -20…+20. 0 leaves the audio untouched.
+    public var retunePercent: Float = 0
+    /// Each new track starts at the speed in its foo_rubato RETUNE tag (0 without one).
+    public var retuneFromTags: Bool = false
 
     public init() {}
 
@@ -55,15 +61,21 @@ public struct RestorationSettings: Codable, Equatable {
         return !(skipOnCortinas && isCortina)
     }
 
-    /// Values in parameter-address order, so the host can write them in one loop.
-    public var declickValues: [Float] {
-        [declickSensitivity, declickExtent, declickMaxLengthMs,
-         declickDepth, declickPasses, declickOrder, declickDryWet]
+    /// (parameter address, value) pairs; addresses are TDDeclickParam / TDDehumParam.
+    public var declickValues: [(address: UInt64, value: Float)] {
+        [(0, declickSensitivity), (5, declickOrder),
+         (7, declickDecrackle ? 1 : 0), (8, declickDeepTopBand ? 1 : 0)]
     }
 
-    public var dehumValues: [Float] {
-        [dehumSensitivity, dehumBandwidth, dehumSearchTo,
-         dehumHarmonics, dehumFrequency, dehumRumbleHz, dehumDryWet]
+    public var dehumValues: [(address: UInt64, value: Float)] {
+        [(0, dehumSensitivity), (1, dehumBandwidth), (2, dehumSearchTo),
+         (3, dehumHarmonics), (4, dehumFrequency), (5, dehumRumbleHz)]
+    }
+
+    /// Model order as upstream snaps it: 64, 128 or 256, whichever is nearest, a tie going up.
+    public static func snapOrder(_ order: Float) -> Float {
+        guard order.isFinite else { return 128 }
+        return [64, 128, 256].min { abs($0 - order) < abs($1 - order) || (abs($0 - order) == abs($1 - order) && $0 > $1) }!
     }
 
     public init(from decoder: Decoder) throws {
@@ -83,12 +95,16 @@ public struct RestorationSettings: Codable, Equatable {
         skipOnCortinas = try b(.skipOnCortinas, d.skipOnCortinas)
 
         declickSensitivity = try f(.declickSensitivity, d.declickSensitivity)
-        declickExtent      = try f(.declickExtent, d.declickExtent)
-        declickMaxLengthMs = try f(.declickMaxLengthMs, d.declickMaxLengthMs)
-        declickDepth       = try f(.declickDepth, d.declickDepth)
-        declickPasses      = try f(.declickPasses, d.declickPasses)
-        declickOrder       = try f(.declickOrder, d.declickOrder)
-        declickDryWet      = try f(.declickDryWet, d.declickDryWet)
+        declickOrder       = Self.snapOrder(try f(.declickOrder, d.declickOrder))
+        declickDecrackle   = try b(.declickDecrackle, d.declickDecrackle)
+        declickDeepTopBand = try b(.declickDeepTopBand, d.declickDeepTopBand)
+        // A blob from before ShellacFilters 1.1 still carries that release's defaults,
+        // 0.6 and 64, which upstream has since replaced. Values left at the old default
+        // move to the new one; anything the user chose stays.
+        if !c.contains(.declickDecrackle) {
+            if declickSensitivity == 0.6 { declickSensitivity = d.declickSensitivity }
+            if declickOrder == 64 { declickOrder = d.declickOrder }
+        }
 
         dehumSensitivity = try f(.dehumSensitivity, d.dehumSensitivity)
         dehumBandwidth   = try f(.dehumBandwidth, d.dehumBandwidth)
@@ -96,6 +112,8 @@ public struct RestorationSettings: Codable, Equatable {
         dehumHarmonics   = try f(.dehumHarmonics, d.dehumHarmonics)
         dehumFrequency   = try f(.dehumFrequency, d.dehumFrequency)
         dehumRumbleHz    = try f(.dehumRumbleHz, d.dehumRumbleHz)
-        dehumDryWet      = try f(.dehumDryWet, d.dehumDryWet)
+
+        retunePercent  = try f(.retunePercent, d.retunePercent)
+        retuneFromTags = try b(.retuneFromTags, d.retuneFromTags)
     }
 }

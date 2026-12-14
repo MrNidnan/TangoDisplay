@@ -76,6 +76,7 @@ final class LocalPlayerSource: NSObject, ObservableObject, @preconcurrency Music
     // is tone-shaped. nil when registration failed — the app then runs without them.
     private var declickUnit: AVAudioUnit?
     private var dehumUnit: AVAudioUnit?
+    private var retuneUnit: AVAudioUnit?
     /// Which restoration nodes belong in the graph for the track being loaded. Read by
     /// connectAudioGraph, which is also called from paths that have no entry to hand.
     private var activeRestoration: (declick: Bool, dehum: Bool) = (false, false)
@@ -258,7 +259,7 @@ final class LocalPlayerSource: NSObject, ObservableObject, @preconcurrency Music
 
     // MARK: - Shellac restoration
 
-    /// Instantiates the two in-process units by description. They are registered with
+    /// Instantiates the in-process units (declick, dehum, retune) by description. They are registered with
     /// AudioComponent rather than published to AVAudioUnitComponentManager, so they
     /// never appear in the plugin picker and never occupy one of the four user slots.
     private func setupRestorationUnits() {
@@ -277,10 +278,13 @@ final class LocalPlayerSource: NSObject, ObservableObject, @preconcurrency Music
 
         let declick = make(TDDeclickSubType)
         let dehum = make(TDDehumSubType)
+        let retune = make(TDRetuneSubType)
         audioEngine.attach(declick)
         audioEngine.attach(dehum)
+        audioEngine.attach(retune)
         declickUnit = declick
         dehumUnit = dehum
+        retuneUnit = retune
 
         applyRestorationParams(settings.restoration)
         // Connected from the first graph build, so start them bypassed.
@@ -303,14 +307,15 @@ final class LocalPlayerSource: NSObject, ObservableObject, @preconcurrency Music
     /// Parameter moves are written straight through; the cores retune in place, so this
     /// never needs a graph rewire. Only engagement does.
     private func applyRestorationParams(_ r: RestorationSettings) {
-        func write(_ unit: AVAudioUnit?, _ values: [Float]) {
+        func write(_ unit: AVAudioUnit?, _ values: [(address: UInt64, value: Float)]) {
             guard let tree = unit?.auAudioUnit.parameterTree else { return }
-            for (address, value) in values.enumerated() {
+            for (address, value) in values {
                 tree.parameter(withAddress: AUParameterAddress(address))?.value = value
             }
         }
         write(declickUnit, r.declickValues)
         write(dehumUnit, r.dehumValues)
+        write(retuneUnit, [(TDRetuneParam.percent.rawValue, r.retunePercent)])
     }
 
     /// Engagement is bypass, not graph topology. Both units stay connected, so switching
@@ -341,9 +346,26 @@ final class LocalPlayerSource: NSObject, ObservableObject, @preconcurrency Music
     private func startRestorationForTrack(_ entry: SetlistEntry) {
         TDRestorationForgetTrack(declickUnit?.auAudioUnit)
         TDRestorationForgetTrack(dehumUnit?.auAudioUnit)
+        startRetuneForTrack(entry)
         if activeRestoration.dehum {
             TDRestorationScout(dehumUnit?.auAudioUnit, entry.fileURL)
         }
+    }
+
+    /// Retune is a live control, like a turntable's pitch fader: it holds across tracks.
+    /// With "speed from tags" on, each new track starts at its foo_rubato RETUNE tag's
+    /// speed instead (0 without one), and the control moves to show it. Either way the
+    /// unit starts the track at that speed rather than gliding to it.
+    private func startRetuneForTrack(_ entry: SetlistEntry) {
+        guard let unit = retuneUnit else { return }
+        if settings.restoration.retuneFromTags {
+            let percent = Float(TDRetuneTagPercent(TDReadTags(entry.fileURL.path)?["RETUNE"]))
+            if settings.restoration.retunePercent != percent {
+                settings.restoration.retunePercent = percent
+            }
+            unit.auAudioUnit.parameterTree?.parameter(withAddress: TDRetuneParam.percent.rawValue)?.value = percent
+        }
+        TDRestorationForgetTrack(unit.auAudioUnit)
     }
 
     @objc nonisolated private func handleEngineConfigChange() {
@@ -1485,6 +1507,7 @@ final class LocalPlayerSource: NSObject, ObservableObject, @preconcurrency Music
         audioEngine.disconnectNodeOutput(playerNode)
         if let unit = declickUnit { audioEngine.disconnectNodeOutput(unit) }
         if let unit = dehumUnit { audioEngine.disconnectNodeOutput(unit) }
+        if let unit = retuneUnit { audioEngine.disconnectNodeOutput(unit) }
         audioEngine.disconnectNodeOutput(eq)
         audioEngine.disconnectNodeOutput(replayGainMixer)
         for runtime in slotRuntimes.values {
@@ -1499,13 +1522,19 @@ final class LocalPlayerSource: NSObject, ObservableObject, @preconcurrency Music
         // declicker it derives from. Both nodes stay in the graph whether or not they are
         // engaged: engagement is expressed as bypass (see applyRestorationEngagement), which
         // costs an atomic store instead of the engine restart a rewire would need. The price
-        // is declick's ~20 ms of latency and a little DSP on every track.
+        // is declick's latency (~48 ms, ~256 ms with Decrackle) and a little DSP on every
+        // track. Retune comes after both, so they analyse the record at its own speed and
+        // pitch; at 0 % it copies its input and delays nothing.
         var preEQ: AVAudioNode = playerNode
         if let unit = declickUnit {
             try connect(preEQ, to: unit, format: format)
             preEQ = unit
         }
         if let unit = dehumUnit {
+            try connect(preEQ, to: unit, format: format)
+            preEQ = unit
+        }
+        if let unit = retuneUnit {
             try connect(preEQ, to: unit, format: format)
             preEQ = unit
         }
