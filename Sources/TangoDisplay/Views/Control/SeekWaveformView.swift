@@ -6,7 +6,7 @@ import TangoDisplayCore
 /// Two-step interaction to avoid accidental seeks during a milonga:
 /// 1. First click arms the bar (highlighted border + tint). No seek happens.
 /// 2. While armed, click or drag to scrub; releasing seeks to that point.
-/// The bar disarms automatically after a few idle seconds, on track change,
+/// The bar disarms automatically after 5 idle seconds, on track change, on Esc,
 /// or when the lock button is pressed.
 struct SeekWaveformView: View {
     @ObservedObject var player: LocalPlayerSource
@@ -18,7 +18,7 @@ struct SeekWaveformView: View {
     @State private var hoverFraction: Double?
     @State private var disarmTask: Task<Void, Never>?
 
-    private static let armTimeout: Duration = .seconds(6)
+    private static let armTimeout: Duration = .seconds(5)
     private static let selectionColor = Color.yellow
 
     private var currentEntry: SetlistEntry? {
@@ -85,6 +85,7 @@ struct SeekWaveformView: View {
         .onChange(of: canSeek) { allowed in
             if !allowed { disarm() }
         }
+        .onReceive(NotificationCenter.default.publisher(for: .escapePressed)) { _ in disarm() }
         .onDisappear { disarmTask?.cancel() }
     }
 

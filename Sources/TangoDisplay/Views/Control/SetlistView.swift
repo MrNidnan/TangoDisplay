@@ -1388,11 +1388,15 @@ struct SetlistView: View {
                 // master-array offsets via stable UUIDs before mutating.
                 let draggedIDs = source.compactMap { entries[safe: $0]?.id }
                 // Dragging a tanda's header row (the chevron row, folded or not) moves
-                // the whole tanda. The playing tanda is left out so it never splits;
-                // its header row moves alone as before. Cortinas aren't tanda members,
+                // the whole tanda. Only a tanda with a playing/paused track is left out,
+                // so it never splits — not the merely cued one (`currentFirstID` also
+                // covers a stopped player's next track). Cortinas aren't tanda members,
                 // and played tracks are filtered out by move(), so both stay put.
+                let liveFirstID = setlist.entries
+                    .first { $0.state == .playing || $0.state == .paused }
+                    .flatMap { tandas[$0.id]?.summary.firstID }
                 let headerFirstIDs = Set(draggedIDs.compactMap { id -> UUID? in
-                    guard let first = headers[id]?.summary.firstID, first != currentFirstID else { return nil }
+                    guard let first = headers[id]?.summary.firstID, first != liveFirstID else { return nil }
                     return first
                 })
                 let sourceIDs = TandaGrouping.expandingTandas(

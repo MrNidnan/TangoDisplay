@@ -7,18 +7,32 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     var appState: AppState?
 
     private let hotkeyService = HotkeyService()
+    private var escapeMonitor: Any?
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         // Disable macOS automatic window tabbing app-wide. Plugin editor
         // windows would otherwise get auto-merged into a tabbed container,
         // which disables the resize handle and breaks setContentSize calls.
         NSWindow.allowsAutomaticWindowTabbing = false
+        installEscapeMonitor()
 
         guard let appState else { return }
         appState.profileStore.load()
         appState.start()
         hotkeyService.register(appState: appState)
         requestMediaLibraryAccess()
+    }
+
+    /// Esc clears focus app-wide: the key window resigns its first responder and
+    /// `.escapePressed` lets SwiftUI views drop their own transient state (e.g. an
+    /// unlocked seek bar). The event still passes on, so sheets and alerts close as usual.
+    private func installEscapeMonitor() {
+        escapeMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { event in
+            guard event.keyCode == 53 else { return event }   // kVK_Escape
+            NSApp.keyWindow?.makeFirstResponder(nil)
+            NotificationCenter.default.post(name: .escapePressed, object: nil)
+            return event
+        }
     }
 
     // Triggers the macOS Media Library permission prompt on first launch.

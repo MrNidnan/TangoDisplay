@@ -526,9 +526,9 @@ final class AppSettings: ObservableObject {
         decibelMeterLowThreshold  = ud.object(forKey: kPrefix + "decibelMeterLowThreshold").flatMap { $0 as? Int } ?? 60
         decibelMeterHighThreshold = ud.object(forKey: kPrefix + "decibelMeterHighThreshold").flatMap { $0 as? Int } ?? 80
         hidePlayed = ud.object(forKey: kPrefix + "hidePlayed").flatMap { $0 as? Bool } ?? false
-        publishNowPlaying = ud.object(forKey: kPrefix + "publishNowPlaying").flatMap { $0 as? Bool }
+        publishNowPlaying = ud.object(forKey: kPrefix + "publishNowPlaying").flatMap { $0 as? Bool } ?? false
         nowPlayingRemoteControl = ud.bool(forKey: kPrefix + "nowPlayingRemoteControl")
-        groupByTanda = ud.object(forKey: kPrefix + "groupByTanda").flatMap { $0 as? Bool }
+        groupByTanda = ud.object(forKey: kPrefix + "groupByTanda").flatMap { $0 as? Bool } ?? false
         let rawStartup = ud.string(forKey: kPrefix + "startupMode") ?? ""
         startupMode = StartupMode(rawValue: rawStartup) ?? .fullExperience
         hideLeftMenuBarOnStartup = ud.object(forKey: kPrefix + "hideLeftMenuBarOnStartup")

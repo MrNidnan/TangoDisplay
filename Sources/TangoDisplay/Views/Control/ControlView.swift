@@ -316,6 +316,8 @@ extension Notification.Name {
     static let showOverrideDialog = Notification.Name("com.tangodisplay.showOverrideDialog")
     static let hotkeyPermissionRequired = Notification.Name("com.tangodisplay.hotkeyPermissionRequired")
     static let navigateToSetlist = Notification.Name("com.tangodisplay.navigateToSetlist")
+    /// Posted on every Esc key press; views drop focus-like transient state.
+    static let escapePressed = Notification.Name("com.tangodisplay.escapePressed")
 }
 
 // MARK: - Control window accessor
