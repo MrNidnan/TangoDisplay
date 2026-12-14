@@ -110,6 +110,7 @@ final class LocalPlayerSource: NSObject, ObservableObject, @preconcurrency Music
     }
     private var timeObserverTimer: AnyCancellable?
     private var cancellables = Set<AnyCancellable>()
+    private let nowPlaying = NowPlayingPublisher()
     private var earlyMarkedEntryIDs: Set<UUID> = []
     private var scheduleGeneration: Int = 0
     private var pendingOutputRetryID: UUID?
@@ -751,6 +752,7 @@ final class LocalPlayerSource: NSObject, ObservableObject, @preconcurrency Music
 
     func start() {
         setupObservers()
+        updateNowPlayingActivation()
         reportCurrentState()
         reportPlaylist()
         initializePluginStatus()
@@ -760,6 +762,7 @@ final class LocalPlayerSource: NSObject, ObservableObject, @preconcurrency Music
         // Deactivating the source isn't a DJ stop, so leave manualStopPending alone.
         finishPlaybackAttempt()
         teardownObservers()
+        nowPlaying.deactivate()
         for runtime in slotRuntimes.values {
             runtime.loadTask?.cancel()
             runtime.loadTask = nil
@@ -947,7 +950,10 @@ final class LocalPlayerSource: NSObject, ObservableObject, @preconcurrency Music
         }
     }
 
-    func seek(to seconds: Double) { seekTo(seconds) }
+    func seek(to seconds: Double) {
+        seekTo(seconds)
+        publishNowPlaying()
+    }
 
     func jumpTo(_ entry: SetlistEntry) {
         playForward(from: setlist.entries.first { $0.id == entry.id })
@@ -2018,6 +2024,20 @@ final class LocalPlayerSource: NSObject, ObservableObject, @preconcurrency Music
             .sink { [weak self] _ in self?.setlist.refreshMediaAvailability() }
             .store(in: &cancellables)
 
+        settings.$publishNowPlaying
+            .dropFirst()
+            .removeDuplicates()
+            .receive(on: DispatchQueue.main)
+            .sink { [weak self] _ in self?.updateNowPlayingActivation() }
+            .store(in: &cancellables)
+
+        settings.$nowPlayingRemoteControl
+            .dropFirst()
+            .removeDuplicates()
+            .receive(on: DispatchQueue.main)
+            .sink { [weak self] allowed in self?.nowPlaying.allowsControl = allowed }
+            .store(in: &cancellables)
+
         setlist.$mediaIssues
             .dropFirst()
             .receive(on: DispatchQueue.main)
@@ -2249,6 +2269,7 @@ final class LocalPlayerSource: NSObject, ObservableObject, @preconcurrency Music
     // MARK: - Private: state reporting
 
     private func reportCurrentState() {
+        defer { publishNowPlaying() }
         guard let id = currentEntryID,
               let entry = setlist.entries.first(where: { $0.id == id })
         else {
@@ -2258,6 +2279,36 @@ final class LocalPlayerSource: NSObject, ObservableObject, @preconcurrency Music
         }
         let state: PlayerState = isActivePlaying ? .playing : .paused
         onTrackUpdate?(entry.track, state)
+    }
+
+    // MARK: - Private: Now Playing
+
+    private func updateNowPlayingActivation() {
+        guard settings.publishNowPlaying else {
+            nowPlaying.deactivate()
+            return
+        }
+        nowPlaying.allowsControl = settings.nowPlayingRemoteControl
+        nowPlaying.activate(.init(
+            play: { [weak self] in self?.play() },
+            // A remote pause holds the position; it must never rewind or advance the setlist.
+            pause: { [weak self] in self?.holdPause() },
+            togglePlayPause: { [weak self] in
+                guard let self else { return }
+                if self.isActivePlaying { self.holdPause() } else { self.play() }
+            },
+            next: { [weak self] in self?.skipNext() },
+            previous: { [weak self] in self?.skipPrevious() },
+            seek: { [weak self] in self?.seek(to: $0) }
+        ))
+        publishNowPlaying()
+    }
+
+    private func publishNowPlaying() {
+        guard nowPlaying.isActive else { return }
+        let track = currentEntryID.flatMap { id in setlist.entries.first { $0.id == id } }?.track
+        nowPlaying.update(track: track, isPlaying: isActivePlaying, elapsed: elapsed, duration: duration,
+                          artwork: { [weak self] in await self?.fetchArtwork(for: $0) })
     }
 
     private func reportPlaylist() {

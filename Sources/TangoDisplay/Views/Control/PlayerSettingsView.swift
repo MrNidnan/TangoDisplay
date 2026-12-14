@@ -185,6 +185,18 @@ struct PlayerSettingsView: View {
                         .font(.caption)
                         .foregroundColor(.secondary)
 
+                    subgroupLabel("Now Playing")
+                    Toggle("Publish to macOS Now Playing", isOn: $settings.publishNowPlaying)
+                    Text("Shows the current track in Control Center and to apps that read the system Now Playing session.")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                    Toggle("Allow media keys and Control Center to control playback",
+                           isOn: $settings.nowPlayingRemoteControl)
+                        .disabled(!settings.publishNowPlaying)
+                    Text("When off, TangoDisplay ignores play, pause, skip and seek from media keys, headphones and Control Center, so a stray press can't interrupt a set. Pause holds the track in place.")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+
                     subgroupLabel("Decibel Meter")
                     Toggle("Enable decibel meter", isOn: $settings.decibelMeterEnabled)
                     Text("Monitors the built-in microphone to show room noise level in the setlist toolbar.")

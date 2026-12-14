@@ -331,6 +331,18 @@ final class AppSettings: ObservableObject {
         didSet { UserDefaults.standard.set(hidePlayed, forKey: kPrefix + "hidePlayed") }
     }
 
+    /// Built-in player: publish the current track to macOS Now Playing (Control Center,
+    /// media keys, MediaRemote readers).
+    @Published var publishNowPlaying: Bool {
+        didSet { UserDefaults.standard.set(publishNowPlaying, forKey: kPrefix + "publishNowPlaying") }
+    }
+
+    /// Lets media keys and Control Center play, pause, skip and seek the built-in player.
+    /// Off by default so a stray key press can't interrupt a set.
+    @Published var nowPlayingRemoteControl: Bool {
+        didSet { UserDefaults.standard.set(nowPlayingRemoteControl, forKey: kPrefix + "nowPlayingRemoteControl") }
+    }
+
     @Published var groupByTanda: Bool {
         didSet { UserDefaults.standard.set(groupByTanda, forKey: kPrefix + "groupByTanda") }
     }
@@ -514,7 +526,9 @@ final class AppSettings: ObservableObject {
         decibelMeterLowThreshold  = ud.object(forKey: kPrefix + "decibelMeterLowThreshold").flatMap { $0 as? Int } ?? 60
         decibelMeterHighThreshold = ud.object(forKey: kPrefix + "decibelMeterHighThreshold").flatMap { $0 as? Int } ?? 80
         hidePlayed = ud.object(forKey: kPrefix + "hidePlayed").flatMap { $0 as? Bool } ?? false
-        groupByTanda = ud.object(forKey: kPrefix + "groupByTanda").flatMap { $0 as? Bool } ?? true
+        publishNowPlaying = ud.object(forKey: kPrefix + "publishNowPlaying").flatMap { $0 as? Bool }
+        nowPlayingRemoteControl = ud.bool(forKey: kPrefix + "nowPlayingRemoteControl")
+        groupByTanda = ud.object(forKey: kPrefix + "groupByTanda").flatMap { $0 as? Bool }
         let rawStartup = ud.string(forKey: kPrefix + "startupMode") ?? ""
         startupMode = StartupMode(rawValue: rawStartup) ?? .fullExperience
         hideLeftMenuBarOnStartup = ud.object(forKey: kPrefix + "hideLeftMenuBarOnStartup")
