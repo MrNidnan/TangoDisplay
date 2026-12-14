@@ -8,15 +8,9 @@ Use the `/release` slash command — it handles the full workflow automatically:
 /release X.Y.Z
 ```
 
-Steps covered: version bump in `Install.sh`, README changelog + download link, docs update, commit/push, `bash Install.sh` build, zip, GitHub release creation, asset upload, and wiki sync.
-
 - ALWAYS follow the procedure in `.claude/commands/release.md` — do not start exploring or making changes first
-- Use Python for GitHub API calls — never inline JSON in a curl `-d` string. Shell escaping produces `Invalid control character` errors on release body text
 - When creating GitHub releases via `gh release create`, use `--notes-file` instead of inline `--notes` to avoid JSON escaping issues with special characters (em dashes, ⌘ symbols, control chars)
-- If a tag already exists from a prior attempt, update the existing release instead of creating a new one
 - When fixing a bug, always verify the actual code change is present in the commit BEFORE building/releasing a beta — never ship a version-bump-only release
-- Release process follows a defined 9-step pipeline (version bump, release notes, docs/wiki update, commit/push, build, sign, appcast, GitHub release, wiki sync). Follow `release.md` exactly and only include verified changes in release notes
-
 GitHub token is stored in the macOS keychain:
 ```bash
 TOKEN=$(security find-internet-password -s github.com -w)
