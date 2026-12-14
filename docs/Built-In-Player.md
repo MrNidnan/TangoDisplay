@@ -589,25 +589,33 @@ Overrides are saved with the setlist and survive a restart.
 
 ---
 
-## 5-Band Equaliser
+## Equaliser
 
-Click the **Equaliser** button in the toolbar to open the EQ popover.
+Click the **Equaliser** button in the toolbar to open the EQ popover: seven parametric bands, an **IN/OUT** bypass and a **Flat** button. It runs after Shellac Restoration and adds no latency.
 
-> **Screenshot placeholder:** EQ popover with five vertical sliders
+> **Screenshot placeholder:** EQ popover with seven bands
 
-| Band | Frequency | Type |
-|---|---|---|
-| Band 1 | 60 Hz | Low shelf |
-| Band 2 | 250 Hz | Peaking |
-| Band 3 | 1 kHz | Peaking |
-| Band 4 | 4 kHz | Peaking |
-| Band 5 | 12 kHz | High shelf |
+The default layout follows the regions in El Espejero's [EQ 4 TJ](https://elespejero.wordpress.com/2014/12/17/eq-4-tj-getting-the-best-sound-out-of-your-tango-records/) for shellac-era recordings:
 
-Each band has a vertical slider with a **±12 dB** range. The current gain is shown above each slider.
+| Band | Frequency | Type | What it is for |
+|---|---|---|---|
+| 1 | 50 Hz | Low shelf | Deep bass. Shellac carries usable bass down to about 30 Hz. |
+| 2 | 100 Hz | Bell | Bass body. The article: boost gradually below 150 Hz, never above it. |
+| 3 | 250 Hz | Bell | Mud. Leave it alone, or cut it in a very live room. |
+| 4 | 1 kHz | Bell | Reverb. A cut of about 3 dB tames heavy transfer reverb; more sounds strange. |
+| 5 | 4 kHz | Bell | Brilliance. A few dB up brings the orchestra forward. |
+| 6 | 7.5 kHz | High shelf | Groove hiss lives here. Cut as much as the transfer needs. |
+| 7 | 10 kHz | Low-pass | Off by default. Cuts everything above it, for MP3 artefacts or extreme groove noise. |
 
-Click **Flat** to reset all bands to 0 dB in one click.
+Each band has a vertical slider with a **±12 dB** range and its gain shown above it. The low-pass has no gain, so its column is an on/off switch.
 
-EQ settings are saved across sessions.
+**Double-click a band** to edit it: type (bell, low shelf, high shelf, low-pass, high-pass), frequency, Q (bells only; 1.41 is one octave wide) and gain, or switch it off. **Reset band** puts it back to its default.
+
+**IN/OUT** bypasses the whole EQ, so you can compare against flat — ears adapt quickly, and the article's advice is that if you can't clearly hear the improvement, switch the EQ off. **Flat** sets every gain to 0 dB and switches the pass filters off, keeping frequencies, Q and types.
+
+The low end overlaps Restoration's **Rumble** filter (Dehum, 67 Hz by default), but only on tracks where restoration is engaged. On those, avoid boosting the 50 Hz band hard: you would be lifting what Rumble just removed.
+
+EQ settings are saved across sessions. If you had moved the sliders of the earlier 5-band EQ, your curve is kept exactly: those bands stay at 60 Hz, 250 Hz, 1 kHz, 4 kHz and a 12 kHz high shelf, with the new 100 Hz band at 0 and the low-pass off. **Reset band** moves any of them to the new layout.
 
 ---
 

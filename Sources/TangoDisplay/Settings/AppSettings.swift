@@ -110,23 +110,15 @@ final class AppSettings: ObservableObject {
         didSet { UserDefaults.standard.set(builtInHogMode, forKey: kPrefix + "builtInHogMode") }
     }
 
-    @Published var eqBand0Gain: Float {
-        didSet { UserDefaults.standard.set(eqBand0Gain, forKey: kPrefix + "eqBand0Gain") }
+    /// Setlist equaliser. The legacy `eqBand0Gain…eqBand4Gain` keys are read once to
+    /// migrate and left in place, so an older build still finds its own settings.
+    @Published var eq: EQSettings {
+        didSet {
+            if let data = try? JSONEncoder().encode(eq) {
+                UserDefaults.standard.set(data, forKey: kPrefix + "eq")
+            }
+        }
     }
-    @Published var eqBand1Gain: Float {
-        didSet { UserDefaults.standard.set(eqBand1Gain, forKey: kPrefix + "eqBand1Gain") }
-    }
-    @Published var eqBand2Gain: Float {
-        didSet { UserDefaults.standard.set(eqBand2Gain, forKey: kPrefix + "eqBand2Gain") }
-    }
-    @Published var eqBand3Gain: Float {
-        didSet { UserDefaults.standard.set(eqBand3Gain, forKey: kPrefix + "eqBand3Gain") }
-    }
-    @Published var eqBand4Gain: Float {
-        didSet { UserDefaults.standard.set(eqBand4Gain, forKey: kPrefix + "eqBand4Gain") }
-    }
-
-    var eqGains: [Float] { [eqBand0Gain, eqBand1Gain, eqBand2Gain, eqBand3Gain, eqBand4Gain] }
 
     @Published var replayGainMode: ReplayGainMode {
         didSet { UserDefaults.standard.set(replayGainMode.rawValue, forKey: kPrefix + "replayGainMode") }
@@ -413,11 +405,14 @@ final class AppSettings: ObservableObject {
         builtInFadeDuration = ud.object(forKey: kPrefix + "builtInFadeDuration").flatMap { $0 as? Double } ?? 5.0
         builtInOutputDeviceUID = ud.string(forKey: kPrefix + "builtInOutputDeviceUID") ?? ""
         builtInHogMode = ud.object(forKey: kPrefix + "builtInHogMode").flatMap { $0 as? Bool } ?? false
-        eqBand0Gain = ud.object(forKey: kPrefix + "eqBand0Gain").flatMap { $0 as? Float } ?? 0.0
-        eqBand1Gain = ud.object(forKey: kPrefix + "eqBand1Gain").flatMap { $0 as? Float } ?? 0.0
-        eqBand2Gain = ud.object(forKey: kPrefix + "eqBand2Gain").flatMap { $0 as? Float } ?? 0.0
-        eqBand3Gain = ud.object(forKey: kPrefix + "eqBand3Gain").flatMap { $0 as? Float } ?? 0.0
-        eqBand4Gain = ud.object(forKey: kPrefix + "eqBand4Gain").flatMap { $0 as? Float } ?? 0.0
+        if let data = ud.data(forKey: kPrefix + "eq"),
+           let decoded = try? JSONDecoder().decode(EQSettings.self, from: data) {
+            eq = decoded.sanitized()
+        } else {
+            eq = EQSettings.migrated(fromLegacyGains: (0..<5).map {
+                ud.object(forKey: kPrefix + "eqBand\($0)Gain").flatMap { $0 as? Float } ?? 0
+            })
+        }
         let rawRGMode = ud.string(forKey: kPrefix + "replayGainMode") ?? ""
         replayGainMode = ReplayGainMode(rawValue: rawRGMode) ?? .off
         replayGainPreampDb = ud.object(forKey: kPrefix + "replayGainPreampDb").flatMap { $0 as? Float } ?? 0.0

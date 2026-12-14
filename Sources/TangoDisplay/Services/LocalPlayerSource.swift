@@ -71,7 +71,7 @@ final class LocalPlayerSource: NSObject, ObservableObject, @preconcurrency Music
 
     private let audioEngine = AVAudioEngine()
     private let playerNode = AVAudioPlayerNode()
-    private let eq = AVAudioUnitEQ(numberOfBands: 5)
+    private let eq = AVAudioUnitEQ(numberOfBands: EQSettings.bandCount)
     // ShellacFilters restoration, ahead of the EQ so the record is repaired before it
     // is tone-shaped. nil when registration failed — the app then runs without them.
     private var declickUnit: AVAudioUnit?
@@ -208,7 +208,7 @@ final class LocalPlayerSource: NSObject, ObservableObject, @preconcurrency Music
         levelMeter = AudioLevelMeter(mixerNode: audioEngine.mainMixerNode)
         playerNode.volume = max(0, min(1, volume))
         applyOutputDevice(settings.builtInOutputDeviceUID)
-        applyEQGains(settings.eqGains)
+        applyEQ(settings.eq)
         _balance = max(-1, min(1, settings.builtInBalance))
         applyBalance(_balance)
     }
@@ -227,15 +227,6 @@ final class LocalPlayerSource: NSObject, ObservableObject, @preconcurrency Music
             os_log(.error, "TangoDisplay: initial audio graph failed: %{public}@", error.localizedDescription)
         }
 
-        let frequencies: [Float]          = [60, 250, 1000, 4000, 12000]
-        let filterTypes: [AVAudioUnitEQFilterType] = [.lowShelf, .parametric, .parametric, .parametric, .highShelf]
-        for (i, band) in eq.bands.enumerated() {
-            band.filterType = filterTypes[i]
-            band.frequency  = frequencies[i]
-            band.bandwidth  = 1.0
-            band.gain       = 0.0
-            band.bypass     = false
-        }
 
         try? Self.startEngine(audioEngine)
 
@@ -616,9 +607,21 @@ final class LocalPlayerSource: NSObject, ObservableObject, @preconcurrency Music
         }
     }
 
-    private func applyEQGains(_ gains: [Float]) {
-        for (i, band) in eq.bands.enumerated() where i < gains.count {
-            band.gain = gains[i]
+    /// IIR filters with no look-ahead: every change here is instant and adds no latency.
+    private func applyEQ(_ settings: EQSettings) {
+        eq.bypass = settings.bypassed
+        for (band, s) in zip(eq.bands, settings.bands) {
+            switch s.kind {
+            case .parametric: band.filterType = .parametric
+            case .lowShelf:   band.filterType = .lowShelf
+            case .highShelf:  band.filterType = .highShelf
+            case .lowPass:    band.filterType = .lowPass
+            case .highPass:   band.filterType = .highPass
+            }
+            band.frequency = s.frequency
+            band.bandwidth = s.bandwidth
+            band.gain      = s.kind.hasGain ? s.gain : 0
+            band.bypass    = !s.enabled
         }
     }
 
@@ -2092,11 +2095,7 @@ final class LocalPlayerSource: NSObject, ObservableObject, @preconcurrency Music
             }
             .store(in: &cancellables)
 
-        settings.$eqBand0Gain.sink { [weak self] v in self?.eq.bands[0].gain = v }.store(in: &cancellables)
-        settings.$eqBand1Gain.sink { [weak self] v in self?.eq.bands[1].gain = v }.store(in: &cancellables)
-        settings.$eqBand2Gain.sink { [weak self] v in self?.eq.bands[2].gain = v }.store(in: &cancellables)
-        settings.$eqBand3Gain.sink { [weak self] v in self?.eq.bands[3].gain = v }.store(in: &cancellables)
-        settings.$eqBand4Gain.sink { [weak self] v in self?.eq.bands[4].gain = v }.store(in: &cancellables)
+        settings.$eq.removeDuplicates().sink { [weak self] v in self?.applyEQ(v) }.store(in: &cancellables)
 
         settings.$builtInBalance
             .dropFirst()

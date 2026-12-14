@@ -1293,6 +1293,7 @@ runRestorationTests()
 runSliderSnapTests()
 runUpcomingOverrideTests()
 runTandaGroupingTests()
+runEQSettingsTests()
 await runTagWriterTests()
 
 print("\n════════════════════════════════")
